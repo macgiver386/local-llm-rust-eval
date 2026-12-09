@@ -1,0 +1,18 @@
+Implement a bounded executor for expensive blocking work (the Argon2 admission pattern) with tokio semaphores.
+
+pub enum Refusal { AdmissionFull, Closed, Failed }   // derive Debug, Clone, Copy, PartialEq, Eq
+pub struct BoundedExecutor { ... }
+impl BoundedExecutor {
+    pub fn new(concurrency: std::num::NonZeroU32, admission: std::num::NonZeroU32) -> Self;
+    pub async fn run<F, T>(&self, work: F) -> Result<T, Refusal> where F: FnOnce() -> T + Send + 'static, T: Send + 'static;
+    pub fn close(&self);
+    pub fn in_flight(&self) -> usize;
+}
+
+Semantics, using tokio::sync::Semaphore with owned permits:
+1. Admission is non-waiting: run first takes one admission permit WITHOUT waiting. Executor closed -> Err(Closed). No admission permit free -> Err(AdmissionFull) immediately, so no unbounded population of waiters can build up.
+2. An admitted call then waits for one concurrency permit (at most `concurrency` works run at the same time). If the executor is closed while it waits -> Err(Closed).
+3. The work runs on tokio's blocking pool (spawn_blocking), never on an async worker thread. Both permits are held until the work has finished, and are released on every path: when the work panics (-> Err(Failed)), and when the run future is dropped (cancelled) while waiting.
+4. close() closes the executor: every waiting call and every later call returns Err(Closed); work already running completes and its call returns the result normally.
+5. in_flight() is the number of admitted calls currently holding an admission permit, waiting or running.
+The future returned by run must be Send.

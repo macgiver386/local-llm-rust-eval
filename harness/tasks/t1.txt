@@ -1,0 +1,15 @@
+Implement a strict bounded parser for a limits profile.
+
+pub struct Limits { pub max_body_bytes: u64, pub max_items: u32, pub timeout_ms: u32 }
+pub enum LimitsError { TooLarge, Syntax { line: usize }, UnknownKey { line: usize }, Duplicate { line: usize }, Missing(&'static str), OutOfRange { line: usize } }
+pub fn parse_limits(input: &str) -> Result<Limits, LimitsError>
+Both types derive Debug, Clone, PartialEq, Eq.
+
+Rules, applied in this order:
+1. input longer than 4096 bytes -> TooLarge (before anything else).
+2. Split on '\n'; lines are numbered from 1. A trailing final newline is allowed. An empty line, or a line whose FIRST character is '#', is ignored.
+3. Any other line must be exactly `key=value`: a line containing '\r', a space or a tab, a line without '=', or an empty key or a key not made only of [a-z_] -> Syntax{line}.
+4. Key not one of max_body_bytes, max_items, timeout_ms -> UnknownKey{line}. A key seen before -> Duplicate{line} (line of the repeat).
+5. Value must be canonical decimal: non-empty ASCII digits, no sign, no leading zero unless the value is exactly "0"; otherwise Syntax{line}.
+6. Numeric range (inclusive): max_body_bytes 1..=1073741824, max_items 1..=100000, timeout_ms 1..=600000. Out of range, including values that overflow any integer type -> OutOfRange{line}.
+7. The first offending line wins (key checks before value checks on the same line). After all lines, a missing key -> Missing(name), checked in the order max_body_bytes, max_items, timeout_ms.

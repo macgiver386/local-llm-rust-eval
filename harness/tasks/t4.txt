@@ -1,0 +1,6 @@
+Implement a bounded parallel map with explicit thread ownership.
+
+pub fn run_bounded<T, R, E, F>(items: Vec<T>, workers: std::num::NonZeroUsize, f: F) -> Result<Vec<R>, E>
+where T: Send, R: Send, E: Send, F: Fn(T) -> Result<R, E> + Sync;
+
+Use std::thread::scope so every spawned thread is joined before returning. At most `workers` calls of f run concurrently, and it must actually run in parallel when workers > 1. Every item is processed exactly once even if some calls fail. On success return the results in input order. If any call fails return the error of the LOWEST-INDEX failing item. Empty input -> Ok(empty vec). T is not Clone.

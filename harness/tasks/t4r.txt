@@ -1,0 +1,11 @@
+Implement a windowed extraction scheduler: bounded parallelism on a dedicated rayon pool.
+
+pub enum WorkerSelectionError { InvalidAvailableParallelism, ExceedsDeploymentMaximum }   // derive Debug, Clone, Copy, PartialEq, Eq
+pub fn effective_workers(maximum: std::num::NonZeroU32, requested: u32, available: usize) -> Result<std::num::NonZeroUsize, WorkerSelectionError>
+Rules: available == 0 -> InvalidAvailableParallelism (checked first). requested == 0 selects min(available, maximum). requested > maximum -> ExceedsDeploymentMaximum (refused, never clamped). Otherwise requested. A request may only lower the deployment ceiling.
+
+pub enum PoolRunError<E> { Pool, Window { index: usize, error: E } }   // derive Debug, PartialEq, Eq
+pub fn run_windowed<T, R, E, F, G>(items: &[T], workers: std::num::NonZeroUsize, work: F, accept: G) -> Result<usize, PoolRunError<E>>
+where T: Sync, R: Send, F: Fn(&T) -> R + Sync + Send, G: FnMut(usize, Vec<R>) -> Result<(), E>;
+
+Semantics: build ONE dedicated rayon::ThreadPool per call with exactly `workers` threads named "evalpool-{index}". Never use the global pool and never fall back to sequential execution: a pool build failure -> Err(Pool) (fail closed). Split items into consecutive windows of at most `workers` items. For each window in order: run `work` on every item of the window in parallel inside the dedicated pool and collect the outcomes in input order (completion order must not matter); every task of the window is finished before accept runs; then call accept(window_index, outcomes) on the calling thread. If accept returns Err(e), return Err(Window { index: window_index, error: e }) and start no later window (work is never called on any later item). On success return Ok(number of windows). Empty input -> Ok(0) without calling accept. No detached work, no retries.

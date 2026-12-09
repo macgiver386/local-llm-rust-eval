@@ -1,0 +1,6 @@
+Implement lexical path confinement for an untrusted relative path.
+
+pub enum ConfineError { Empty, Absolute, Traversal, InvalidComponent, TooLong, TooDeep }   // derive Debug, Clone, PartialEq, Eq
+pub fn confine(root: &std::path::Path, user: &str) -> Result<std::path::PathBuf, ConfineError>
+
+Checks in this order: (1) empty string -> Empty. (2) the string contains '\0' or '\\' (backslash) anywhere -> InvalidComponent. (3) starts with '/' -> Absolute. (4) split on '/' and examine components left to right; for each: empty component (e.g. "a//b", trailing '/') or exactly "." -> InvalidComponent; exactly ".." -> Traversal; longer than 255 BYTES -> TooLong. (5) more than 16 components -> TooDeep. Otherwise return root joined with the components. Purely lexical: never touch the filesystem. Names like "..." are ordinary names.

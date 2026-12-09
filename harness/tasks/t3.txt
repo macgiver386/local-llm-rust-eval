@@ -1,0 +1,10 @@
+Implement a bounded per-key fixed-window rate limiter (no I/O, time is passed in).
+
+pub enum Decision { Allow, Deny { retry_after: std::time::Duration } }   // derive Debug, Clone, Copy, PartialEq, Eq
+pub struct RateLimiter { ... }
+impl RateLimiter {
+    pub fn new(capacity: std::num::NonZeroUsize, max_per_window: std::num::NonZeroU32, window: std::time::Duration) -> Self;
+    pub fn check(&mut self, key: &str, now: std::time::Instant) -> Decision;
+    pub fn tracked_keys(&self) -> usize;
+}
+Semantics: each tracked key has window_start, count and last_seen. On check(key, now): if the key is tracked and now >= window_start + window, reset window_start = now and count = 0. If count < max_per_window: count += 1, Allow. Otherwise Deny { retry_after: (window_start + window) - now } (never panic, saturate). Denied checks do not extend the window. Every check (allowed or denied) sets last_seen = now. An untracked key starts a new window at now; if tracked_keys == capacity first evict the key with the oldest last_seen. State never exceeds capacity keys.
