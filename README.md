@@ -90,6 +90,15 @@ Clippy is also run with `unwrap_used`, `expect_used`, `panic` and `indexing_slic
 warnings. That count (`panic_paths` in the CSV) is recorded for information only and does not affect
 the score.
 
+**Speed gate (added after the published runs).** Local models are now streamed. Once a model has
+generated 1500 tokens, its average decode speed is checked every 250 tokens. If it falls below
+`MIN_TPS` (default 25 t/s), the request is cancelled and that task and all the model's remaining tasks
+are recorded as `"unusable": true`, meaning unusable on this hardware. A model that reasons for 60k
+tokens at 6–10 t/s ties up the GPUs for hours per round, and the gate catches it within minutes.
+The results below were produced without the gate. With it, Ornith-1.5-122B (about 10 t/s) and
+Qwen3.8-27B (18–21 t/s) would have been cut; Inkling-2-Mini (26–28 t/s) passes just above the threshold. Set `MIN_TPS=0` to disable it. Cloud models are never
+gated.
+
 Settings: `max_tokens = 64000` per round (reasoning + answer) and one run per task. Sampling followed
 each vendor's recommendation; it is listed per preset.
 

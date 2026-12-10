@@ -9,6 +9,10 @@ Each task gets up to 3 rounds. Round 1 is the task; if the code does not compile
 `cargo clippy -- -D clippy::all`, the compiler/clippy output is sent back and the model must
 deliver a corrected file. Hidden tests are then run; the record keeps every round.
 
+Local models are streamed and speed-gated: below MIN_TPS (default 25 t/s, measured after the first
+GATE_AFTER=1500 generated tokens) the request is cancelled and the model's remaining tasks are recorded
+as `"unusable": true`. Set MIN_TPS=0 to disable.
+
 Models prefixed with `zai:` (e.g. `zai:glm-5.4`) are sent to the z.ai Anthropic-compatible API,
 with the key read from the ZAI_API_KEY environment variable.
 
@@ -42,6 +46,11 @@ MAX_TOKENS = int(os.environ.get("MAX_TOKENS", "64000"))
 TAG = f"_{MAX_TOKENS // 1000}k"
 RESULTS = OUT / f"results{TAG}.jsonl"
 TIMEOUT = max(1500, MAX_TOKENS // 3)
+# Speed gate: a local model whose average decode speed (prefill excluded) is below MIN_TPS once it has
+# streamed GATE_AFTER tokens is stopped, and all its remaining tasks are recorded as unusable on this
+# hardware. MIN_TPS=0 disables the gate. Cloud models are never gated.
+MIN_TPS = float(os.environ.get("MIN_TPS", "25"))
+GATE_AFTER = int(os.environ.get("GATE_AFTER", "1500"))
 
 ZAI_URL = "https://api.z.ai/api/anthropic/v1/messages"
 
@@ -80,14 +89,58 @@ def ask_zai(model, msgs):
     return d, secs
 
 
+class TooSlow(Exception):
+    """Raised when a local model's decode speed stays below MIN_TPS."""
+
+    def __init__(self, tps, tokens):
+        super().__init__(f"decode {tps:.1f} t/s < {MIN_TPS:g} t/s after {tokens} tokens")
+        self.tps, self.tokens = tps, tokens
+
+
 def ask(model, msgs):
+    """Stream one chat completion; enforce the MIN_TPS speed gate on local models."""
     if model.startswith("zai:"):
         return ask_zai(model[4:], msgs)
-    body = {"model": model, "messages": msgs, "max_tokens": MAX_TOKENS}
+    body = {"model": model, "messages": msgs, "max_tokens": MAX_TOKENS, "stream": True,
+            "stream_options": {"include_usage": True}}
     t = time.time()
     req = urllib.request.Request(API, json.dumps(body).encode(), {"Content-Type": "application/json"})
+    content, reasoning, n, t_first, finish, usage, timings = [], [], 0, None, None, {}, {}
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-        d = json.load(r)
+        for raw in r:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            c = json.loads(data)
+            usage = c.get("usage") or usage
+            timings = c.get("timings") or timings
+            for ch in c.get("choices") or []:
+                delta = ch.get("delta") or {}
+                piece = False
+                if delta.get("content"):
+                    content.append(delta["content"])
+                    piece = True
+                if delta.get("reasoning_content"):
+                    reasoning.append(delta["reasoning_content"])
+                    piece = True
+                if piece:
+                    n += 1
+                    if t_first is None:
+                        t_first = time.time()
+                    elif MIN_TPS > 0 and n >= GATE_AFTER and n % 250 == 0:
+                        tps = (n - 1) / (time.time() - t_first)
+                        if tps < MIN_TPS:
+                            # Leaving the `with` closes the stream; llama-server then cancels the generation.
+                            raise TooSlow(tps, n)
+                finish = ch.get("finish_reason") or finish
+    if not timings and t_first and n > 1:
+        timings = {"predicted_per_second": (n - 1) / (time.time() - t_first)}
+    d = {"choices": [{"message": {"content": "".join(content), "reasoning_content": "".join(reasoning)},
+                      "finish_reason": finish}],
+         "usage": {"completion_tokens": usage.get("completion_tokens", n)}, "timings": timings}
     return d, time.time() - t
 
 
@@ -145,8 +198,15 @@ def main():
     models = sys.argv[1].split(",")
     tasks = sys.argv[2].split(",") if len(sys.argv) > 2 else list(TASKS)
     for model in models:
+        slow = None
         for task in tasks:
             rec = {"model": model, "task": task, "max_tokens": MAX_TOKENS, "rounds": []}
+            if slow:
+                rec.update(unusable=True, reason=slow)
+                print(json.dumps(rec), flush=True)
+                with open(RESULTS, "a") as f:
+                    f.write(json.dumps(rec) + "\n")
+                continue
             msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": TASKS[task] + common(task)}]
             try:
                 for rnd in range(3):
@@ -169,6 +229,9 @@ def main():
                     msgs += [{"role": "assistant", "content": content},
                              {"role": "user", "content": "cargo build / cargo clippy -- -D clippy::all reported:\n```\n"
                               + fb[-6000:] + "\n```\nFix every problem and deliver the complete corrected src/lib.rs in one ```rust block."}]
+            except TooSlow as e:
+                slow = f"unusable on this hardware: {e}"
+                rec.update(unusable=True, reason=slow, tps=round(e.tps, 1))
             except Exception as e:
                 rec["error"] = repr(e)[:300]
             print(json.dumps(rec), flush=True)
