@@ -1,0 +1,109 @@
+id: rust-error-source-chain
+category: 01_pattern_rust
+conventions:
+  - "§6 Safety, types and errors (preserve Error::source, safe Display)"
+  - "§7 Input, output and disclosure"
+title: "Errori tipizzati con `Error::source` preservata e confine di non-disclosure"
+
+turns:
+  - user: |
+      Implementa un caricatore di porta `pub fn load_port_from_bytes(raw: &[u8]) -> Result<u16, LoadPortError>`
+      in Rust (edition 2021, std only, `unsafe_code = forbid`, `clippy -D clippy::all`):
+      - `LoadPortError` deve distinguere: `InvalidUtf8(std::str::Utf8Error)`,
+        `InvalidNumber(std::num::ParseIntError)`, `ZeroNotAllowed`.
+      - Deve implementare `Display` (messaggi chiari senza mai stampare `raw`) e `std::error::Error`
+        con `source()` che espone la causa originale per `InvalidUtf8` e `InvalidNumber`.
+      - Deve anche esporre `pub fn public_message(&self) -> &'static str` per restituire al chiamante
+        esterno un messaggio stabile che non rivela dettagli interni della catena di errori.
+      Consegna `src/lib.rs` in un solo blocco ```rust (senza test inline).
+    thinking: |
+      Convenzione §6:
+      - Preservare la causa interna tramite `Error::source()` per diagnostica/log interni.
+      - Non fare `map_err(|_| ...)` che butta via la causa, ma wrappare `Utf8Error` e `ParseIntError`.
+      - Al confine di trust esterno, fornire un messaggio stabile (`public_message`) che non rivela
+        dettagli interni né i byte non fidati.
+      - Validare anche che la porta non sia `0` (`ZeroNotAllowed`), rimuovendo solo un eventuale `\n`
+        finale (niente spazi arbitrari se vogliamo parsing canonico, o `trim_end_matches('\n')`).
+    assistant: |
+      ```rust
+      use std::error::Error;
+      use std::fmt;
+      use std::num::ParseIntError;
+      use std::str::Utf8Error;
+
+      /// Recoverable errors returned by [`load_port_from_bytes`].
+      #[derive(Debug, Clone, PartialEq, Eq)]
+      pub enum LoadPortError {
+          /// Input bytes were not valid UTF-8.
+          InvalidUtf8(Utf8Error),
+          /// Input text was not a valid unsigned 16-bit integer.
+          InvalidNumber(ParseIntError),
+          /// Port 0 is forbidden.
+          ZeroNotAllowed,
+      }
+
+      impl LoadPortError {
+          /// Returns a stable, non-disclosing error message safe for external callers.
+          #[must_use]
+          pub const fn public_message(&self) -> &'static str {
+              match self {
+                  Self::InvalidUtf8(_) => "port configuration must be valid UTF-8",
+                  Self::InvalidNumber(_) => "port configuration must be an integer in 1..=65535",
+                  Self::ZeroNotAllowed => "port 0 is not permitted",
+              }
+          }
+      }
+
+      impl fmt::Display for LoadPortError {
+          fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+              f.write_str(self.public_message())
+          }
+      }
+
+      impl Error for LoadPortError {
+          fn source(&self) -> Option<&(dyn Error + 'static)> {
+              match self {
+                  Self::InvalidUtf8(err) => Some(err),
+                  Self::InvalidNumber(err) => Some(err),
+                  Self::ZeroNotAllowed => None,
+              }
+          }
+      }
+
+      /// Parses a TCP port (`1..=65535`) from UTF-8 bytes, preserving underlying error causes.
+      ///
+      /// # Errors
+      ///
+      /// Returns [`LoadPortError::InvalidUtf8`], [`LoadPortError::InvalidNumber`], or
+      /// [`LoadPortError::ZeroNotAllowed`].
+      pub fn load_port_from_bytes(raw: &[u8]) -> Result<u16, LoadPortError> {
+          let text = std::str::from_utf8(raw).map_err(LoadPortError::InvalidUtf8)?;
+          let trimmed = text.strip_suffix('\n').unwrap_or(text);
+          let port: u16 = trimmed.parse().map_err(LoadPortError::InvalidNumber)?;
+          if port == 0 {
+              return Err(LoadPortError::ZeroNotAllowed);
+          }
+          Ok(port)
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+    use std::error::Error;
+
+    #[test]
+    fn preserves_error_source_without_leaking_input() {
+        assert_eq!(load_port_from_bytes(b"8080\n"), Ok(8080));
+        let bad_utf8 = load_port_from_bytes(&[0xFF, 0xFE]).unwrap_err();
+        assert!(bad_utf8.source().is_some());
+        let bad_num = load_port_from_bytes(b"secret_val").unwrap_err();
+        assert!(bad_num.source().is_some());
+        assert!(!bad_num.to_string().contains("secret_val"));
+        assert_eq!(
+            load_port_from_bytes(b"0"),
+            Err(LoadPortError::ZeroNotAllowed)
+        );
+    }

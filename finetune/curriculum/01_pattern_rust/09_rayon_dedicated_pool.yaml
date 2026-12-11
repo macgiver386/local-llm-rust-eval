@@ -1,0 +1,114 @@
+id: rust-rayon-dedicated-pool
+category: 01_pattern_rust
+conventions:
+  - "§6 Async and concurrency (dedicated bounded pool, deterministic order)"
+  - "§8 Ownership of work and side effects"
+title: "Pool Rayon dedicato con worker limitati e risultati ordinati"
+
+turns:
+  - user: |
+      Implementa `pub fn map_on_dedicated_pool<T, R, E, F>(items: Vec<T>, workers: std::num::NonZeroUsize, f: F) -> Result<Vec<R>, PoolMapError<E>>`
+      usando `std` e `rayon =1.12.0` (`unsafe_code = forbid`, `clippy -D clippy::all`):
+      - `pub enum PoolMapError<E> { PoolBuildFailed, ItemFailed { index: usize, error: E } }` (`Debug, PartialEq, Eq`)
+      - `T: Send, R: Send, E: Send, F: Fn(T) -> Result<R, E> + Sync`
+      - Deve costruire un `rayon::ThreadPool` dedicato con `min(workers, max(1, items.len()))` thread
+        (mai usare il pool globale di Rayon!).
+      - Deve restituire i risultati nell'ordine esatto dell'input; se uno o più item falliscono,
+        deve restituire `ItemFailed` dell'indice PIÙ BASSO fallito.
+      Consegna `src/lib.rs` in un solo blocco ```rust (senza test inline).
+    thinking: |
+      Pattern chiave per Rayon:
+      1. Importare `rayon::prelude::*` per avere `into_par_iter()`.
+      2. Se `items.is_empty()` -> `Ok(Vec::new())` senza costruire alcun pool.
+      3. Costruire un pool dedicato con `rayon::ThreadPoolBuilder::new().num_threads(n).build()`,
+         mappando l'eventuale errore in `PoolMapError::PoolBuildFailed` (mai `.unwrap()`!).
+      4. Dentro `pool.install(|| ...)`, usiamo `items.into_par_iter().enumerate().map(|(idx, item)| (idx, f(item))).collect::<Vec<_>>()`.
+         Poiché `into_par_iter()` su `Vec<T>` è un `IndexedParallelIterator`, `collect()` preserva già
+         l'ordine degli indici `0..len`!
+      5. Iteriamo i risultati in ordine crescente di indice: al primo `Err(error)` restituiamo subito
+         `Err(PoolMapError::ItemFailed { index, error })` (deterministico, indice più basso!); se tutti
+         sono `Ok(val)` li raccogliamo in `Vec<R>`.
+    assistant: |
+      ```rust
+      use std::num::NonZeroUsize;
+
+      use rayon::prelude::*;
+
+      /// Errors returned by [`map_on_dedicated_pool`].
+      #[derive(Debug, PartialEq, Eq)]
+      pub enum PoolMapError<E> {
+          /// Building the dedicated Rayon thread pool failed.
+          PoolBuildFailed,
+          /// At least one item failed; reports the lowest failing input index.
+          ItemFailed { index: usize, error: E },
+      }
+
+      /// Executes `f` across `items` on a dedicated bounded Rayon thread pool, preserving input
+      /// order and reporting the lowest-index error deterministically.
+      ///
+      /// # Errors
+      ///
+      /// Returns [`PoolMapError::PoolBuildFailed`] if the thread pool cannot be created, or
+      /// [`PoolMapError::ItemFailed`] for the lowest-index item returning `Err`.
+      pub fn map_on_dedicated_pool<T, R, E, F>(
+          items: Vec<T>,
+          workers: NonZeroUsize,
+          f: F,
+      ) -> Result<Vec<R>, PoolMapError<E>>
+      where
+          T: Send,
+          R: Send,
+          E: Send,
+          F: Fn(T) -> Result<R, E> + Sync,
+      {
+          if items.is_empty() {
+              return Ok(Vec::new());
+          }
+
+          let num_threads = workers.get().min(items.len());
+          let pool = rayon::ThreadPoolBuilder::new()
+              .num_threads(num_threads)
+              .build()
+              .map_err(|_| PoolMapError::PoolBuildFailed)?;
+
+          let outcomes: Vec<(usize, Result<R, E>)> = pool.install(|| {
+              items
+                  .into_par_iter()
+                  .enumerate()
+                  .map(|(index, item)| (index, f(item)))
+                  .collect()
+          });
+
+          let mut out = Vec::with_capacity(outcomes.len());
+          for (index, outcome) in outcomes {
+              match outcome {
+                  Ok(val) => out.push(val),
+                  Err(error) => return Err(PoolMapError::ItemFailed { index, error }),
+              }
+          }
+          Ok(out)
+      }
+      ```
+
+rust_verify:
+  deps: 'rayon = "=1.12.0"'
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[test]
+    fn preserves_order_and_lowest_error() {
+        let ok: Result<Vec<usize>, PoolMapError<usize>> =
+            map_on_dedicated_pool(vec![10, 20, 30], NonZeroUsize::new(2).unwrap(), |x| Ok(x + 1));
+        assert_eq!(ok, Ok(vec![11, 21, 31]));
+
+        let err: Result<Vec<usize>, PoolMapError<usize>> =
+            map_on_dedicated_pool(vec![0, 1, 2, 3], NonZeroUsize::new(2).unwrap(), |x| {
+                if x == 1 || x == 3 {
+                    Err(x * 100)
+                } else {
+                    Ok(x)
+                }
+            });
+        assert_eq!(err, Err(PoolMapError::ItemFailed { index: 1, error: 100 }));
+    }

@@ -1,0 +1,83 @@
+id: repair-clippy-large-enum-variant
+category: 03_diagnostica_repair
+conventions:
+  - "§6 Ownership, API and traits"
+  - "§6 Safety, types and errors"
+title: "Fix `clippy::large_enum_variant` con `Box<T>` invece di `#[allow]`"
+
+turns:
+  - user: |
+      Definisci `pub struct LargePayload { pub header: [u8; 512], pub code: u16 }` e
+      `pub enum JobResult { Empty, Ready(LargePayload) }` con costruttore `pub fn ready(p: LargePayload) -> JobResult`.
+      Deve compilare pulito con `cargo clippy -- -D clippy::all`.
+    thinking: |
+      Definisco direttamente `Ready(LargePayload)` nell'enum.
+    assistant: |
+      ```rust
+      #[derive(Debug, Clone, PartialEq, Eq)]
+      pub struct LargePayload {
+          pub header: [u8; 512],
+          pub code: u16,
+      }
+
+      #[derive(Debug, Clone, PartialEq, Eq)]
+      pub enum JobResult {
+          Empty,
+          Ready(LargePayload),
+      }
+
+      pub fn ready(p: LargePayload) -> JobResult {
+          JobResult::Ready(p)
+      }
+      ```
+  - user: |
+      cargo clippy -- -D clippy::all reported:
+      ```
+      error: large size difference between variants [clippy::large_enum_variant]
+      ```
+      Fix every problem and deliver the complete corrected `src/lib.rs` in one ```rust block.
+    thinking: |
+      Causa esatta di `clippy::large_enum_variant`:
+      - `Empty` occupa 0 byte, `Ready(LargePayload)` ne occupa ~514: ogni `JobResult::Empty` in memoria
+        sprecherebbe oltre 512 byte!
+      - Invece di sopprimere il lint con `#[allow(clippy::large_enum_variant)]`, incapsuliamo la
+        variante pesante in `Box<LargePayload>`: `JobResult` scende a 8 byte (un solo puntatore con niche
+        optimization!) e `ready(p: LargePayload) -> JobResult` resta identico nella firma.
+    assistant: |
+      ```rust
+      /// Large payload stored out-of-line inside [`JobResult::Ready`].
+      #[derive(Debug, Clone, PartialEq, Eq)]
+      pub struct LargePayload {
+          pub header: [u8; 512],
+          pub code: u16,
+      }
+
+      /// Outcome of a job, boxing the large variant to keep the enum compact.
+      #[derive(Debug, Clone, PartialEq, Eq)]
+      pub enum JobResult {
+          Empty,
+          Ready(Box<LargePayload>),
+      }
+
+      /// Wraps `payload` in [`JobResult::Ready`].
+      #[must_use]
+      pub fn ready(payload: LargePayload) -> JobResult {
+          JobResult::Ready(Box::new(payload))
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[test]
+    fn enum_is_compact_and_works() {
+        assert!(std::mem::size_of::<JobResult>() <= 16);
+        let p = LargePayload {
+            header: [1u8; 512],
+            code: 200,
+        };
+        assert!(matches!(ready(p), JobResult::Ready(b) if b.code == 200));
+    }

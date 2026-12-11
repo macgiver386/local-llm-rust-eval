@@ -1,0 +1,38 @@
+Implement a cancellation-safe bounded weighted lease pool for expensive blocking work using Tokio.
+
+pub enum PoolError {
+    Closed,
+    InvalidUnits,
+    Busy,
+    TaskPanicked,
+}
+
+pub struct LeasePool { ... }
+
+impl LeasePool {
+    pub fn new(capacity: std::num::NonZeroU32) -> Self;
+    pub fn capacity(&self) -> u32;
+    pub fn in_use(&self) -> u32;
+    pub fn close(&self);
+
+    pub async fn run_with_lease<T, F>(&self, units: u32, work: F) -> Result<T, PoolError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static;
+}
+
+`PoolError` must derive `Debug, Clone, Copy, PartialEq, Eq`.
+`LeasePool` must be `Clone` (cheap handle sharing the same underlying pool state), `Send`, and `Sync`.
+
+Rules:
+1. On `run_with_lease(units, work)`:
+   - Check `Closed` first: if the pool is closed -> `Err(PoolError::Closed)` immediately.
+   - Next check units: if `units == 0 || units > capacity` -> `Err(PoolError::InvalidUnits)`.
+   - Non-waiting admission: try to acquire `units` permits immediately without waiting. If fewer than `units` permits are currently available -> `Err(PoolError::Busy)`.
+   - If acquired, increment `in_use` by `units` (or derive `in_use()` directly from `capacity - available_permits`), and run `work` via `tokio::task::spawn_blocking`.
+2. Cancellation safety (CRITICAL):
+   - If the caller drops the future returned by `run_with_lease` while `work` is still running on the blocking thread, the acquired `units` MUST remain held (`in_use()` still includes them and other callers cannot acquire them) until `work` actually finishes (or panics) on the blocking thread!
+   - When `work` completes normally on the blocking thread, release the `units` and return `Ok(value)`.
+   - If `work` panics on the blocking thread, release the `units` and return `Err(PoolError::TaskPanicked)`.
+3. `close()` marks the pool closed so all future `run_with_lease` calls immediately return `Err(PoolError::Closed)`. In-flight work continues to completion and releases its units when done. `close()` is idempotent.
+4. `in_use()` must accurately reflect the units currently held by running blocking tasks (returning to 0 once all tasks finish).

@@ -1,0 +1,40 @@
+id: proc-non-product-verification-failure
+category: 02_procedura_agente
+conventions:
+  - "§4.2 B implementation and handoff"
+  - "§10.3 Gate selection, walls and reruns"
+title: "Gestione guasto infrastrutturale di verifica (non-product failure)"
+
+turns:
+  - user: |
+      Sei Agente B sull'ordine `STORE-0019` (rev. 2). Hai implementato la modifica nei path concessi,
+      tutti gli unit test e `cargo clippy -- -D clippy::all` passano.
+      Quando lanci il gruppo live PostgreSQL richiesto dall'ordine, il runner fallisce prima di eseguire
+      i test perché la porta isolata del container PostgreSQL di test è già occupata da un processo
+      orfano di un'altra lane.
+      Come ti comporti?
+    thinking: |
+      Applichiamo la regola sulla proprietà delle riparazioni di verifica (verification-repair ownership):
+      1. Agente B fixa solo cause in-scope di prodotto e non tocca infrastruttura/fixture/runner
+         esterni né processi di altre lane.
+      2. Non devo rilanciare all'infinito un fallimento invariato, né indebolire o saltare il gate
+         obbligatorio per dichiarare `ready-for-review`.
+      3. Devo preservare l'evidenza del fallimento (comando esatto, data, ambiente, exit code, risorsa
+         coinvolta), riportare `status: blocked` ad Agente A spiegando che è un guasto di verifica
+         non-prodotto, così Agente A diagnostica, ripara l'ambiente e riesegue il gate.
+    assistant: |
+      Non tocco i processi dell'altra lane, non modifico il runner/fixture e non dichiaro `ready-for-review` con un gate obbligatorio mancante. Preservo il log del fallimento e consegno `REPORT.md` con stato `blocked` ad Agente A:
+
+      ```markdown
+      work-order: STORE-0019
+      status: blocked
+      addresses-revision: 2
+      next-actor: agent-a
+
+      ## Esito e blocco di verifica (non-prodotto)
+
+      - **Implementazione in-scope:** completata nei `Write paths` concessi; compilazione, `cargo clippy -- -D clippy::all` e unit test offline superati.
+      - **Gate bloccato:** gruppo live PostgreSQL fallito prima dell'avvio dei test per conflitto sulla porta isolata (occupata da un processo orfano esterno alla lane).
+      - **Evidenza preservata:** comando esatto, timestamp, exit code e log completo del runner salvati nella cartella di evidenza della lane (nessun rerun ripetuto su causa invariata).
+      - **Azione richiesta ad Agente A:** diagnosi e bonifica della risorsa di verifica esterna, seguita da rerun del gate live.
+      ```

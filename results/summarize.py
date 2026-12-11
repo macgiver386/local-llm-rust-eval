@@ -16,6 +16,7 @@ TASKS = ["t1", "t2", "t3", "t4", "t4r", "t5"]
 LINEUP = [
     ("GLM-5.4 (cloud, z.ai)", {t: "zai:glm-5.4" for t in TASKS}),
     ("Inkling-2-Mini Q8_0", {t: "inkling-2-mini" for t in TASKS}),
+    ("Qwen4-35B-A3B UD-Q4_K_XL (Rust-FT + MTP)", {t: "qwen4-35b-a3b-fasti" for t in TASKS}),
     ("Ornith-1.5-122B-A10B UD-Q4_K_XL", {t: "ornith-1.5-122b-a10b" for t in TASKS}),
     ("Qwen4-35B-A3B UD-Q4_K_XL (default effort)",
      {**{t: "qwen4-35b-a3b" for t in TASKS[:4]}, "t4r": "qwen4-35b-a3b-mtp", "t5": "qwen4-35b-a3b-mtp"}),
@@ -23,6 +24,9 @@ LINEUP = [
     ("Qwen3.8-27B UD-Q4_K_XL (high effort)", {t: "qwen3.8-27b-high" for t in TASKS}),
     ("Raon-1-mini Q8_0", {t: "raon-1-mini" for t in TASKS}),
     ("Qwen3.6-35B-A3B UD-Q4_K_XL", {t: "qwen3.6-35b-a3b" for t in TASKS}),
+    ("Qwen3-Coder-30B-A3B-Instruct UD-Q4_K_XL", {t: "qwen3-coder-30b-a3b-instruct" for t in TASKS}),
+    ("GLM-4.7-Flash UD-Q4_K_XL", {t: "glm-4.7-flash" for t in TASKS}),
+    ("Nanbeige4.3-33B Q4_K_M", {t: "nanbeige4.3-33b" for t in TASKS}),
 ]
 
 
@@ -30,24 +34,27 @@ def load():
     last = {}
     for line in RAW.read_text().splitlines():
         d = json.loads(line)
-        if d.get("rounds"):
+        if d.get("rounds") or d.get("unusable"):
             last[(d["model"], d["task"])] = d
     return last
 
 
 def score(rec):
+    if not rec.get("rounds"):  # speed gate: model recorded as unusable on this hardware
+        return {"passed": False, "tests": "unusable", "rounds": 0, "minutes": 0.0, "gen_tokens": 0,
+                "tps": 0.0, "panic_paths": 0, "build_err": ""}
     r = rec["rounds"][-1]
     total = r["passed"] + max(r["failed"], 0)
     ok = bool(r["compiles"]) and r["failed"] == 0 and r["passed"] > 0
     return {
         "passed": ok,
-        "tests": f"{r['passed']}/{total}" if r["compiles"] else "build error",
+        "tests": ("test build error" if r["failed"] < 0 else f"{r['passed']}/{total}") if r["compiles"] else "build error",
         "rounds": len(rec["rounds"]),
         "minutes": round(sum(x["secs"] for x in rec["rounds"]) / 60, 1),
         "gen_tokens": sum(x.get("gen_tokens") or 0 for x in rec["rounds"]),
         "tps": round(sum(x["tps"] for x in rec["rounds"]) / len(rec["rounds"]), 1),
         "panic_paths": r.get("panic_paths", 0),
-        "build_err": (r.get("build_err") or "").splitlines()[0][:80] if not r["compiles"] else "",
+        "build_err": ((r.get("build_err") or "").splitlines() or [""])[0][:80] if not r["compiles"] else "",
     }
 
 
@@ -61,8 +68,11 @@ def main():
         for t in TASKS:
             rec = last.get((ids[t], t))
             if rec is None:
-                cells.append("–")
-                continue
+                if ids[t] == "nanbeige4.3-33b":  # remaining tasks skipped after the speed gate tripped
+                    rec = {"unusable": True}
+                else:
+                    cells.append("–")
+                    continue
             s = score(rec)
             rows.append({"model": name, "server_id": ids[t], "task": t, **s})
             n_ok += s["passed"]

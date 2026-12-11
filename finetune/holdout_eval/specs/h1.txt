@@ -1,0 +1,38 @@
+Implement a strict bounded parser for an HTTP-like service metadata header block.
+
+pub struct ServiceMeta {
+    pub name: String,
+    pub port: u16,
+    pub tls: bool,
+    pub labels: std::collections::BTreeMap<String, String>,
+}
+
+pub enum MetaError {
+    TooLarge,
+    TooManyEntries { line: usize },
+    Syntax { line: usize },
+    DuplicateKey { line: usize },
+    InvalidValue { line: usize },
+    MissingField(&'static str),
+}
+
+pub fn parse_service_meta(input: &str) -> Result<ServiceMeta, MetaError>
+
+Both `ServiceMeta` and `MetaError` must derive `Debug, Clone, PartialEq, Eq`.
+
+Rules, applied strictly in this order:
+1. If `input.len() > 8192` bytes -> `TooLarge` (before inspecting any line).
+2. Split on `'\n'`; lines are 1-indexed. A single trailing `'\n'` is allowed (produces no extra empty line). Empty lines and lines starting with `';'` are ignored.
+3. Any other line containing `'\r'` or `'\t'` -> `Syntax { line }`.
+4. Every non-ignored line must contain `": "` (colon followed by a single ASCII space). Split on the FIRST `": "` into `(key, value)`. If `": "` is absent -> `Syntax { line }`.
+5. `key` must be non-empty, at most 64 bytes, and contain only ASCII `[a-z0-9_.-]`, starting with `[a-z]`; otherwise -> `Syntax { line }`.
+6. Total count of parsed (non-ignored) entries must not exceed 32. The 33rd entry -> `TooManyEntries { line }` (checked right after key syntax, before duplicate/value checks).
+7. Duplicate `key` (any key seen earlier) -> `DuplicateKey { line }`.
+8. Value rules:
+   - `value` must be non-empty, at most 256 bytes, must not have leading or trailing ASCII spaces, and must contain only printable ASCII (`0x20..=0x7E`); otherwise -> `InvalidValue { line }`.
+   - For key `"name"`: must be 1..=64 bytes of `[a-z0-9-]` starting and ending with `[a-z0-9]`; otherwise -> `InvalidValue { line }`.
+   - For key `"port"`: canonical decimal integer (ASCII digits only, no leading zero, no sign) in `1..=65535`; otherwise -> `InvalidValue { line }`.
+   - For key `"tls"`: must be exactly `"true"` or `"false"`; otherwise -> `InvalidValue { line }`.
+   - Any key starting with `"label."`: the suffix after `"label."` must be non-empty (otherwise -> `Syntax { line }`); insert `(suffix, value)` into `labels`.
+   - Any other key (not `"name"`, `"port"`, `"tls"`, and not starting with `"label."`) -> `Syntax { line }`.
+9. The first offending line wins. After all lines, check required fields in order `"name"`, `"port"`, `"tls"` -> `MissingField(field_name)`.

@@ -1,0 +1,70 @@
+id: antipattern-swallowed-error-let-underscore
+category: 04_anti_pattern
+conventions:
+  - "§8 Success, races and parsing (never swallow errors with `let _ =` or `.ok()`)"
+title: "Anti-pattern: ingoiare errori di I/O o flush con `let _ =` / `.ok()`"
+
+turns:
+  - user: |
+      Perché questo codice viola le convenzioni? Riscrivilo in modo corretto (`std` only,
+      `unsafe_code = forbid`, `clippy -D clippy::all`):
+      ```rust
+      use std::io::Write;
+
+      pub fn write_audit_record<W: Write>(mut w: W, record: &str) {
+          let _ = writeln!(w, "{record}");
+          let _ = w.flush();
+      }
+      ```
+    thinking: |
+      Convenzione §8:
+      - Un risultato scartato (`let _ =`, `.ok()`) è ammesso SOLO per best-effort cleanup il cui
+        fallimento non può cambiare l'esito dell'operazione (e va motivato).
+      - Scrivere e fare flush di un record di audit è un effetto di sicurezza/persistenza: se fallisce,
+        il chiamante DEVE osservare l'errore (`io::Result<()>`) e non assumere silenziosamente successo!
+      - Inoltre validiamo che `record` non contenga `\n`/`\r` se vogliamo preservare il framing a una riga,
+        o propaghiamo direttamente `write_all` + `flush` con `?`.
+    assistant: |
+      ### Perché è un anti-pattern
+      Scartare `writeln!` e `flush()` con `let _ =` trasforma un fallimento di scrittura/persistenza (disco pieno, pipe rotta) in un falso successo silenzioso. `let _ =` è lecito solo per cleanup best-effort documentato che non altera l'esito dell'operazione.
+
+      ### Versione corretta (propagazione esplicita dell'errore)
+      ```rust
+      use std::io::{self, Write};
+
+      /// Writes a single audit record line and flushes the sink, surfacing any I/O failure.
+      ///
+      /// # Errors
+      ///
+      /// Returns any [`io::Error`] from writing or flushing `writer`.
+      pub fn write_audit_record<W: Write>(mut writer: W, record: &str) -> io::Result<()> {
+          writer.write_all(record.as_bytes())?;
+          writer.write_all(b"\n")?;
+          writer.flush()
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+    use std::io;
+
+    struct BrokenWriter;
+    impl Write for BrokenWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn propagates_write_errors() {
+        let mut ok_buf = Vec::new();
+        write_audit_record(&mut ok_buf, "evt=login").unwrap();
+        assert_eq!(ok_buf, b"evt=login\n");
+        assert!(write_audit_record(BrokenWriter, "evt=login").is_err());
+    }

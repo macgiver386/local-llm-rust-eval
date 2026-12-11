@@ -1,0 +1,110 @@
+id: rust-explicit-close-non-panicking-drop
+category: 01_pattern_rust
+conventions:
+  - "§6 Safety, types and errors (destructors must not panic or lose fallible close)"
+title: "Chiusura esplicita fallibile `close(self)` + `Drop` sicuro non-panicking"
+
+turns:
+  - user: |
+      Implementa un wrapper `BufferedWriter<W: std::io::Write>` in Rust (edition 2021, std only,
+      `unsafe_code = forbid`, `clippy -D clippy::all`) che:
+      - Esponga `new(inner: W) -> Self`, `write_line(&mut self, line: &str) -> std::io::Result<()>`,
+        e `close(mut self) -> std::io::Result<()>` che esegue il flush finale e restituisce l'eventuale
+        errore al chiamante.
+      - Nel `Drop` (se il chiamante dimentica di chiamare `close`), tenti un best-effort flush senza
+        mai fare panic né ri-eseguire il flush se `close` è già stato chiamato.
+      Consegna `src/lib.rs` in un solo blocco ```rust (senza test inline).
+    thinking: |
+      Convenzione §6: i distruttori non devono MAI fare panic, bloccare o nascondere silenziosamente
+      un errore di chiusura che il chiamante deve osservare — quindi esponiamo `close(mut self) -> io::Result<()>`.
+      1. Teniamo `inner: Option<W>` così `close(mut self)` fa `self.inner.take()` -> `flush()` e
+         restituisce il `Result` esatto.
+      2. Nel `Drop`, se `self.inner.take()` è ancora `Some(mut w)` (il chiamante ha droppato senza
+         chiamare `close`), eseguiamo `let _ = w.flush();` con commento esplicito che documenta il
+         best-effort cleanup non-panicking.
+      3. In `write_line`, se `self.inner` fosse `None` (impossibile via API pubblica perché `close`
+         consuma `self`, ma gestito senza `unwrap`!), restituiamo `io::Error::other("writer closed")`.
+    assistant: |
+      ```rust
+      use std::io::{self, Write};
+
+      /// Line writer with an explicit fallible [`Self::close`] method and a non-panicking [`Drop`].
+      pub struct BufferedWriter<W: Write> {
+          inner: Option<W>,
+      }
+
+      impl<W: Write> BufferedWriter<W> {
+          /// Wraps `inner` in a new [`BufferedWriter`].
+          #[must_use]
+          pub const fn new(inner: W) -> Self {
+              Self { inner: Some(inner) }
+          }
+
+          /// Writes `line` followed by a newline character.
+          ///
+          /// # Errors
+          ///
+          /// Returns any underlying I/O error from `inner`.
+          pub fn write_line(&mut self, line: &str) -> io::Result<()> {
+              let Some(writer) = self.inner.as_mut() else {
+                  return Err(io::Error::new(io::ErrorKind::BrokenPipe, "writer already closed"));
+              };
+              writer.write_all(line.as_bytes())?;
+              writer.write_all(b"\n")
+          }
+
+          /// Flushes and consumes the writer, returning any final flush error to the caller.
+          ///
+          /// # Errors
+          ///
+          /// Returns any error produced by flushing `inner`.
+          pub fn close(mut self) -> io::Result<()> {
+              if let Some(mut writer) = self.inner.take() {
+                  writer.flush()?;
+              }
+              Ok(())
+          }
+      }
+
+      impl<W: Write> Drop for BufferedWriter<W> {
+          fn drop(&mut self) {
+              if let Some(mut writer) = self.inner.take() {
+                  // Best-effort cleanup only: Drop cannot propagate errors and must never panic.
+                  let _ = writer.flush();
+              }
+          }
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+    use std::io;
+
+    struct FailingFlush {
+        flushes: usize,
+    }
+
+    impl Write for FailingFlush {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
+            Err(io::Error::new(io::ErrorKind::WriteZero, "disk full"))
+        }
+    }
+
+    #[test]
+    fn explicit_close_surfaces_error_and_drop_does_not_panic() {
+        let mut w = BufferedWriter::new(FailingFlush { flushes: 0 });
+        w.write_line("hello").unwrap();
+        let err = w.close().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
+
+        // Dropping without close must not panic
+        let w2 = BufferedWriter::new(FailingFlush { flushes: 0 });
+        drop(w2);
+    }

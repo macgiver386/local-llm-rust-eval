@@ -1,0 +1,28 @@
+Implement a strict lexical artifact-path normalizer and confiner under a namespace root.
+
+pub enum ArtifactPathError {
+    Empty,
+    ControlOrForbidden,
+    Absolute,
+    TooLongTotal,
+    EmptySegment,
+    DotSegment,
+    InvalidSegment,
+    TooDeep,
+}
+
+pub fn confine_artifact(root: &std::path::Path, rel: &str) -> Result<std::path::PathBuf, ArtifactPathError>
+
+`ArtifactPathError` must derive `Debug, Clone, Copy, PartialEq, Eq`.
+
+Checks, applied strictly in this order:
+1. `rel.is_empty()` -> `Empty`.
+2. If `rel` contains any byte `< 0x20`, `0x7F`, `'\\'`, or `'%'` -> `ControlOrForbidden`.
+3. If `rel.starts_with('/')` -> `Absolute`.
+4. If `rel.len() > 1024` bytes -> `TooLongTotal`.
+5. Split `rel` on `'/'` and inspect segments left-to-right:
+   - Empty segment (e.g. `"a//b"` or trailing `'/'`) -> `EmptySegment`.
+   - Segment equal to `"."` or `".."` -> `DotSegment`.
+   - Segment longer than 128 bytes, or starting with `'-'`, or containing any byte outside `[A-Za-z0-9._-]` -> `InvalidSegment`.
+6. After validating every segment left-to-right, if total segment count > 8 -> `TooDeep`.
+7. Return `root` joined with each segment in order. Purely lexical: never touch the filesystem.

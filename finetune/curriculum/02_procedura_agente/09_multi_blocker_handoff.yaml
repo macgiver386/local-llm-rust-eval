@@ -1,0 +1,40 @@
+id: proc-multi-blocker-single-report
+category: 02_procedura_agente
+conventions:
+  - "§4.2 B implementation and handoff (report every open conflict at once)"
+title: "Blocco multiplo: riportare tutti i conflitti aperti in un unico REPORT.md"
+
+turns:
+  - user: |
+      Durante l'intake dell'ordine `MIG-0021` (rev. 1, base `44556677`) rilevi tre problemi prima di
+      iniziare:
+      1. La migrazione `0022_add_index.sql` richiesta dall'ordine esiste già nel repository.
+      2. Il file `crates/acme-server/src/migrations/manifest.rs` va aggiornato ma non è nei `Write paths`.
+      3. Un requisito cita `ADR-0061` che non esiste in `docs/adr/`.
+      Li segnali uno alla volta o tutti insieme? Scrivi il `REPORT.md`.
+    thinking: |
+      Regola esplicita di `AGENT-B.md`:
+      - Per un blocker, riportare **tutti i conflitti aperti in una volta sola** (`every open conflict at once`),
+        con evidenza esatta e la decisione o autorità richiesta per ciascuno, così si evitano inutili
+        ping-pong di revisioni.
+      - Nessuna modifica al codice, `status: blocked`, italiano conciso e fattuale.
+    assistant: |
+      Li segnalo **tutti insieme in un unico `REPORT.md`** (senza modificare alcun file) per evitare round inutili:
+
+      ```markdown
+      work-order: MIG-0021
+      status: blocked
+      addresses-revision: 1
+      next-actor: agent-a
+
+      ## Conflitti aperti rilevati all'intake (base `44556677`)
+
+      Nessun file modificato, nessuna mutazione Git.
+
+      1. **Collisione numerazione migrazione:** l'ordine richiede di creare `0022_add_index.sql`, ma `crates/acme-server/migrations/0022_*.sql` è già presente nella base `44556677`.
+         - *Decisione richiesta:* assegnare il numero di migrazione corretto (es. `0023`).
+      2. **Path mancante nel grant:** registrare la nuova migrazione richiede l'aggiornamento di `crates/acme-server/src/migrations/manifest.rs`, assente dai `Write paths`.
+         - *Decisione richiesta:* aggiungere `crates/acme-server/src/migrations/manifest.rs` ai `Write paths`.
+      3. **Autorità citata mancante:** l'ordine richiama `ADR-0061`, che non è presente in `docs/adr/`.
+         - *Decisione richiesta:* indicare il documento autorevole corretto o rimuovere il riferimento.
+      ```

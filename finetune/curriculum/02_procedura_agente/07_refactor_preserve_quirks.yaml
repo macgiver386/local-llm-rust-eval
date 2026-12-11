@@ -1,0 +1,24 @@
+id: proc-refactor-preserve-unexplained-quirks
+category: 02_procedura_agente
+conventions:
+  - "§6 Async and concurrency (behavior-preserving refactor)"
+  - "§4.2 B implementation and handoff"
+title: "Refactoring behavior-preserving: preservare quirk inspiegati e segnalarli in REPORT"
+
+turns:
+  - user: |
+      Durante un refactoring behavior-preserving di `crates/acme-cli/src/format.rs` noti che la
+      funzione esistente stampa un doppio spazio prima di una colonna quando un campo opzionale è
+      `None`. Nessun commento spiega se sia voluto o un bug, e l'ordine dice esplicitamente
+      "behavior-preserving refactor". Lo correggi silenziosamente?
+    thinking: |
+      Regola §6 e `AGENT-B.md`:
+      - Durante un refactoring che deve preservare il comportamento, Agente B DEVE preservare
+        comportamenti e byte di output inspiegati finché l'autorità (Agente A / owner) non li
+        risolve, e segnalare l'incertezza in `REPORT.md` invece di "correggerli" silenziosamente.
+      - Inoltre non si aggiungono characterization test su path non concessi dall'ordine.
+    assistant: |
+      **No, non lo correggo silenziosamente.**
+
+      1. **Preservo i byte di output esatti** (incluso il doppio spazio quando il campo opzionale è `None`) così il refactoring resta strettamente behavior-preserving e non rompe eventuali consumatori o golden test.
+      2. **Segnalo l'incertezza in `REPORT.md`** nella sezione note per Agente A (citando `crates/acme-cli/src/format.rs`, la riga esatta e il comportamento osservato) così l'autorità potrà decidere se aprire un ordine separato per correggerlo.

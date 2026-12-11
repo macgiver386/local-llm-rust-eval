@@ -1,0 +1,39 @@
+Implement a bounded per-key integer Token Bucket rate limiter (no I/O, no floating point, time is passed in).
+
+pub enum BucketDecision {
+    Allow { remaining: u32 },
+    Deny { retry_after: std::time::Duration },
+}
+
+pub struct TokenBucketLimiter { ... }
+
+impl TokenBucketLimiter {
+    pub fn new(
+        capacity: std::num::NonZeroUsize,
+        burst: std::num::NonZeroU32,
+        refill_per_sec: std::num::NonZeroU32,
+    ) -> Self;
+
+    pub fn take(&mut self, key: &str, cost: u32, now: std::time::Instant) -> BucketDecision;
+    pub fn tracked_keys(&self) -> usize;
+}
+
+`BucketDecision` must derive `Debug, Clone, Copy, PartialEq, Eq`.
+
+Semantics:
+- All math must be exact integer arithmetic (use `u128` nanosecond accumulation internally so fractional refill progress is never lost across frequent checks and multiplication never overflows).
+- Each tracked key starts full with `burst` tokens (`burst * 1_000_000_000` nano-tokens) and `last_refill = now`, `last_seen = now`.
+- On `take(key, cost, now)`:
+  - If `key` is untracked:
+    - If `tracked_keys() == capacity`, first evict the tracked key with the oldest `last_seen` (if tied, any deterministic tie-break such as oldest insertion / lexicographically smallest key).
+    - Insert `key` with full `burst` tokens, `last_refill = now`, `last_seen = now`.
+  - If `key` is tracked:
+    - Compute `elapsed = now.saturating_duration_since(last_refill)`.
+    - Add `elapsed.as_nanos().saturating_mul(refill_per_sec as u128)` nano-tokens (since 1 token = `1_000_000_000` nano-tokens, 1 ns at `refill_per_sec` tokens/s adds `refill_per_sec` nano-tokens), capped at `burst as u128 * 1_000_000_000`.
+    - Advance `last_refill = now` only if `now > last_refill` (non-monotonic `now` in the past does not subtract tokens or move `last_refill` backwards).
+  - Always update `last_seen = now` (for both Allow and Deny).
+  - Let `need = (cost as u128) * 1_000_000_000`.
+  - If `cost > burst`: impossible to ever satisfy -> return `Deny { retry_after: std::time::Duration::MAX }` without modifying token count.
+  - If `available >= need`: subtract `need`, return `Allow { remaining: (available / 1_000_000_000) as u32 }`.
+  - Otherwise: compute `deficit = need - available` (nano-tokens). Return `Deny { retry_after }` where `retry_after` is the ceiling number of nanoseconds needed to accumulate `deficit`: `ceil(deficit / refill_per_sec)` nanoseconds (`(deficit + rate - 1) / rate`), converted via `Duration::from_nanos` (saturating to `Duration::MAX` if > `u64::MAX` nanos). Do not deduct tokens on Deny.
+- `tracked_keys()` never exceeds `capacity`.

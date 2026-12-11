@@ -1,0 +1,96 @@
+id: antipattern-unbounded-channel-backpressure
+category: 04_anti_pattern
+conventions:
+  - "§8 Bounds and limits (bound queues and channels)"
+  - "§8 Ownership of work and side effects (bound channels and backpressure)"
+title: "Anti-pattern: `mpsc::unbounded_channel` su produttore non fidato vs backpressure bounded"
+
+turns:
+  - user: |
+      Perché `tokio::sync::mpsc::unbounded_channel` è pericoloso su input non fidato o produttori
+      veloci? Implementa un dispatcher `BoundedQueue<T>` su `tokio::sync::mpsc::channel` con capacità
+      `NonZeroUsize`, `try_enqueue(&self, item: T) -> Result<(), EnqueueError>` (`Full` | `Closed`)
+      e `recv(&mut self)` lato consumer (`unsafe_code = forbid`, `clippy -D clippy::all`, senza test inline).
+    thinking: |
+      1. `unbounded_channel` permette a un produttore veloce o ostile di esaurire la RAM del processo (OOM).
+      2. Usiamo `tokio::sync::mpsc::channel(capacity.get())` separando `Producer<T>` (`Clone`) e
+         `Consumer<T>`.
+      3. `try_enqueue` chiama `self.tx.try_send(item)` e mappa `TrySendError::Full(_)` -> `EnqueueError::Full`
+         e `TrySendError::Closed(_)` -> `EnqueueError::Closed` (fail-closed immediato con backpressure!).
+    assistant: |
+      ### Perché `unbounded_channel` è un anti-pattern
+      Un canale illimitato accetta messaggi senza limite di memoria: se il consumer rallenta o un chiamante invia traffico a raffica, la coda cresce fino all'OOM.
+
+      ### Soluzione bounded con backpressure esplicita
+      ```rust
+      use std::num::NonZeroUsize;
+      use tokio::sync::mpsc;
+      use tokio::sync::mpsc::error::TrySendError;
+
+      /// Errors returned when attempting non-blocking enqueue.
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub enum EnqueueError {
+          /// The queue has reached its capacity limit (apply backpressure).
+          Full,
+          /// The consumer has been dropped and the queue is closed.
+          Closed,
+      }
+
+      /// Bounded producer handle.
+      #[derive(Clone)]
+      pub struct Producer<T> {
+          tx: mpsc::Sender<T>,
+      }
+
+      /// Bounded consumer handle.
+      pub struct Consumer<T> {
+          rx: mpsc::Receiver<T>,
+      }
+
+      /// Creates a bounded `(Producer, Consumer)` pair holding at most `capacity` queued items.
+      #[must_use]
+      pub fn bounded_queue<T>(capacity: NonZeroUsize) -> (Producer<T>, Consumer<T>) {
+          let (tx, rx) = mpsc::channel(capacity.get());
+          (Producer { tx }, Consumer { rx })
+      }
+
+      impl<T> Producer<T> {
+          /// Attempts to enqueue `item` without waiting, failing closed with [`EnqueueError::Full`]
+          /// when the queue is at capacity.
+          ///
+          /// # Errors
+          ///
+          /// Returns [`EnqueueError::Full`] or [`EnqueueError::Closed`].
+          pub fn try_enqueue(&self, item: T) -> Result<(), EnqueueError> {
+              self.tx.try_send(item).map_err(|err| match err {
+                  TrySendError::Full(_) => EnqueueError::Full,
+                  TrySendError::Closed(_) => EnqueueError::Closed,
+              })
+          }
+      }
+
+      impl<T> Consumer<T> {
+          /// Receives the next item, or `None` once all producers are dropped and the queue is empty.
+          pub async fn recv(&mut self) -> Option<T> {
+              self.rx.recv().await
+          }
+      }
+      ```
+
+rust_verify:
+  deps: 'tokio = { version = "=1.53.1", default-features = false, features = ["rt-multi-thread", "macros", "sync", "time"] }'
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn enforces_capacity_and_closed() {
+        let (tx, mut rx) = bounded_queue::<u32>(NonZeroUsize::new(2).unwrap());
+        assert_eq!(tx.try_enqueue(1), Ok(()));
+        assert_eq!(tx.try_enqueue(2), Ok(()));
+        assert_eq!(tx.try_enqueue(3), Err(EnqueueError::Full));
+        assert_eq!(rx.recv().await, Some(1));
+        assert_eq!(tx.try_enqueue(3), Ok(()));
+        drop(rx);
+        assert_eq!(tx.try_enqueue(4), Err(EnqueueError::Closed));
+    }

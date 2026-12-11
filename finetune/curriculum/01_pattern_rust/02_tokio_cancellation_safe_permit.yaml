@@ -1,0 +1,176 @@
+id: rust-tokio-cancellation-safe-permit
+category: 01_pattern_rust
+conventions:
+  - "§6 Async and concurrency"
+  - "§8 Ownership of work and side effects"
+title: "Tokio cancellation-safe permit ownership dentro spawn_blocking"
+
+turns:
+  - user: |
+      Implementa un esecutore asincrono `BlockingGate` con Tokio (edition 2021, `unsafe_code = forbid`,
+      `clippy -D clippy::all`) che limiti la concorrenza di lavoro CPU-bound:
+      - `pub enum GateError { Closed, Overloaded, Panicked }` (`Debug, Clone, Copy, PartialEq, Eq`)
+      - `pub struct BlockingGate` (`Clone`, `Send`, `Sync`)
+      - `pub fn new(max_concurrent: std::num::NonZeroUsize) -> Self`
+      - `pub fn in_flight(&self) -> usize`
+      - `pub fn close(&self)` (idempotente; rifiuta nuovi lavori ma lascia finire quelli in corso)
+      - `pub async fn execute<T, F>(&self, job: F) -> Result<T, GateError>` dove
+        `T: Send + 'static, F: FnOnce() -> T + Send + 'static`.
+      Regola critica: se il future del chiamante viene droppato (cancellazione) mentre `job` è ancora
+      in esecuzione su `spawn_blocking`, il permit deve restare acquisito finché `job` non termina
+      davvero (o va in panic).
+      Consegna `src/lib.rs` in un solo blocco ```rust (senza test inline).
+    thinking: |
+      Questo è il pattern "cancellation is not rollback":
+      1. Errore comune da evitare: tenere `OwnedSemaphorePermit` nello stack del future `execute()`
+         dopo `spawn_blocking`. Se il caller cancella il future (`.abort()` o `tokio::select!`),
+         il future viene droppato -> il permit verrebbe rilasciato subito mentre il thread blocking
+         sta ancora eseguendo `job`!
+      2. Soluzione corretta:
+         - Usiamo `sem: Arc<Semaphore>` dentro `Inner`.
+         - Acquisiamo un `OwnedSemaphorePermit` non-bloccante via `Arc::clone(&self.inner.sem).try_acquire_owned()`.
+           (Nota: `try_acquire_owned` è un metodo su `Arc<Semaphore>`, NON su `&Semaphore`!)
+         - Spostiamo (`move`) `_permit` **dentro la closure** passata a `tokio::task::spawn_blocking(move || { let _permit = permit; job() })`.
+         - Così il permit vive sul thread blocking e viene droppato SOLO quando `job()` ritorna o
+           quando lo stack viene svolto dopo un panic di `job()`, anche se il caller droppa il `JoinHandle`.
+      3. `in_flight(&self)`: `self.inner.capacity.saturating_sub(self.inner.sem.available_permits())`.
+         In questo modo non serve un contatore atomico separato che potrebbe desincronizzarsi.
+      4. Ordine controlli in `execute`: prima `closed.load(Ordering::Acquire)` -> `GateError::Closed`,
+         poi `try_acquire_owned()` -> `GateError::Overloaded`, poi `handle.await.map_err(|_| GateError::Panicked)`.
+    assistant: |
+      ```rust
+      use std::num::NonZeroUsize;
+      use std::sync::atomic::{AtomicBool, Ordering};
+      use std::sync::Arc;
+      use tokio::sync::Semaphore;
+
+      /// Errors returned by [`BlockingGate::execute`].
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub enum GateError {
+          /// The gate has been closed and no longer admits new jobs.
+          Closed,
+          /// All concurrency permits are currently held by running jobs.
+          Overloaded,
+          /// The blocking job panicked during execution.
+          Panicked,
+      }
+
+      struct Inner {
+          capacity: usize,
+          sem: Arc<Semaphore>,
+          closed: AtomicBool,
+      }
+
+      /// Bounded admission gate for blocking work with cancellation-safe permit ownership.
+      #[derive(Clone)]
+      pub struct BlockingGate {
+          inner: Arc<Inner>,
+      }
+
+      impl BlockingGate {
+          /// Creates a new gate permitting at most `max_concurrent` blocking jobs in flight.
+          #[must_use]
+          pub fn new(max_concurrent: NonZeroUsize) -> Self {
+              let capacity = max_concurrent.get();
+              Self {
+                  inner: Arc::new(Inner {
+                      capacity,
+                      sem: Arc::new(Semaphore::new(capacity)),
+                      closed: AtomicBool::new(false),
+                  }),
+              }
+          }
+
+          /// Returns the number of blocking jobs currently holding permits.
+          #[must_use]
+          pub fn in_flight(&self) -> usize {
+              self.inner
+                  .capacity
+                  .saturating_sub(self.inner.sem.available_permits())
+          }
+
+          /// Marks the gate closed; in-flight jobs continue until completion.
+          pub fn close(&self) {
+              self.inner.closed.store(true, Ordering::Release);
+          }
+
+          /// Admits and runs `job` on Tokio's blocking pool without waiting for capacity.
+          ///
+          /// # Errors
+          ///
+          /// Returns [`GateError::Closed`] if closed, [`GateError::Overloaded`] if no permit is
+          /// available, or [`GateError::Panicked`] if `job` panics.
+          pub async fn execute<T, F>(&self, job: F) -> Result<T, GateError>
+          where
+              T: Send + 'static,
+              F: FnOnce() -> T + Send + 'static,
+          {
+              if self.inner.closed.load(Ordering::Acquire) {
+                  return Err(GateError::Closed);
+              }
+              let permit = Arc::clone(&self.inner.sem)
+                  .try_acquire_owned()
+                  .map_err(|_| GateError::Overloaded)?;
+
+              // Permit ownership moves into the blocking closure so dropping the caller's
+              // future cannot release capacity while `job` is still running.
+              let handle = tokio::task::spawn_blocking(move || {
+                  let _permit = permit;
+                  job()
+              });
+
+              handle.await.map_err(|_| GateError::Panicked)
+          }
+      }
+      ```
+
+rust_verify:
+  deps: 'tokio = { version = "=1.53.1", default-features = false, features = ["rt-multi-thread", "macros", "sync", "time"] }'
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+    use std::num::NonZeroUsize;
+    use std::sync::{Arc, Barrier};
+    use std::time::Duration;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_caller_keeps_permit_until_job_finishes() {
+        let gate = BlockingGate::new(NonZeroUsize::new(1).unwrap());
+        let started = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+
+        let g2 = gate.clone();
+        let s2 = Arc::clone(&started);
+        let r2 = Arc::clone(&release);
+        let caller = tokio::spawn(async move {
+            let _ = g2
+                .execute(move || {
+                    s2.wait();
+                    r2.wait();
+                    7
+                })
+                .await;
+        });
+
+        tokio::task::spawn_blocking(move || started.wait())
+            .await
+            .unwrap();
+        caller.abort();
+        let _ = caller.await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        assert_eq!(gate.in_flight(), 1);
+        assert_eq!(gate.execute(|| 1).await, Err(GateError::Overloaded));
+
+        tokio::task::spawn_blocking(move || release.wait())
+            .await
+            .unwrap();
+        for _ in 0..20 {
+            if gate.in_flight() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(gate.in_flight(), 0);
+        assert_eq!(gate.execute(|| 9).await, Ok(9));
+    }

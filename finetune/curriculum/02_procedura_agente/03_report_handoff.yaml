@@ -1,0 +1,56 @@
+id: proc-report-handoff-italian
+category: 02_procedura_agente
+conventions:
+  - "§4.2 B implementation and handoff"
+  - "§10 Evidence, tests and delivery gates"
+title: "Redazione REPORT.md di handoff fattuale in italiano"
+
+turns:
+  - user: |
+      Sei Agente B. Hai concluso l'ordine `AUTH-0007` (rev. 1, base `99887766`, nessuna review
+      precedente):
+      - Modificato `crates/acme-server/src/auth/token.rs` (aggiunta validazione scadenza monotonic-safe e codice errore `TokenError::Expired`)
+      - Aggiunto test `crates/acme-server/src/auth/token_tests.rs` (3 test: scaduto, al confine, valido)
+      - Acceptance IDs: `AC-01` (rifiuto token scaduti fail-closed), `AC-02` (nessun leak del token nell'errore).
+      - Comandi eseguiti oggi (`2026-12-10`, Linux, `rustc 1.98.0`, target dedicato, `--locked --offline`):
+        - `cargo clippy -p acme-server --lib --tests --locked --offline -- -D clippy::all` -> exit 0
+        - `cargo test -p acme-server auth::token_tests --locked --offline` -> 3 passed, 0 failed
+      Redigi il `REPORT.md` conforme alle convenzioni di Agente B.
+    thinking: |
+      Verifichiamo i requisiti di `REPORT.md` per Agente B:
+      - In italiano, con header di routing (`work-order`, `status`, `addresses-revision`, `next-actor`).
+      - `status: ready-for-review` perché tutte le prove obbligatorie sono passate e non restano blocchi.
+      - Delta fattuale conciso: ordine/base/review, path letterali modificati con scopo, acceptance IDs
+        con prova/evidenza, comandi esatti con data/ambiente/esito, eventuali deviazioni o note fuori scope.
+      - Vietato: diario delle attività, log grezzi, elenco file invariati, piano transiente, o
+        auto-dichiarazione di accettazione finale (la review spetta ad Agente A).
+    assistant: |
+      ```markdown
+      work-order: AUTH-0007
+      status: ready-for-review
+      addresses-revision: 1
+      next-actor: agent-a
+
+      ## Riepilogo modifiche
+
+      - **Ordine / Base / Review:** `AUTH-0007` rev. 1, base `99887766`, nessuna review precedente.
+      - **Path modificati (tutti dentro il grant):**
+        - `crates/acme-server/src/auth/token.rs`: validazione della scadenza del token con confronto monotonic-safe e variante `TokenError::Expired` con `Display` redatto.
+        - `crates/acme-server/src/auth/token_tests.rs`: 3 test indipendenti per token scaduto, confine esatto di scadenza e token valido (inclusa verifica assenza del segreto nel messaggio di errore).
+
+      ## Evidenza per acceptance ID
+
+      - **AC-01 (rifiuto fail-closed token scaduti):** implementato in `crates/acme-server/src/auth/token.rs`; verificato dai casi scaduto/confine/valido in `auth::token_tests`.
+      - **AC-02 (nessun leak del token nell'errore):** `TokenError::Display` emette solo la classe di errore senza interpolare il valore del token; verificato in `auth::token_tests`.
+
+      ## Gate eseguiti
+
+      Ambiente: `2026-12-10`, Linux, `rustc 1.98.0`, `CARGO_TARGET_DIR` persistente dedicato, `--locked --offline`.
+
+      - `cargo clippy -p acme-server --lib --tests --locked --offline -- -D clippy::all` → exit 0.
+      - `cargo test -p acme-server auth::token_tests --locked --offline` → exit 0 (`3 passed; 0 failed`).
+
+      ## Deviazioni e note
+
+      - Nessuna deviazione dal perimetro dell'ordine, nessun file non tracciato residuo, nessuna mutazione Git.
+      ```

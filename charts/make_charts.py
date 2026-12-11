@@ -18,6 +18,10 @@ SHORT = {
     "Qwen3.8-27B UD-Q4_K_XL (high effort)": "Qwen3.8-27B high",
     "Raon-1-mini Q8_0": "Raon-1-mini Q8",
     "Qwen3.6-35B-A3B UD-Q4_K_XL": "Qwen3.6-35B-A3B",
+    "Qwen4-35B-A3B UD-Q4_K_XL (Rust-FT + MTP)": "Qwen4 Rust-FT",
+    "Qwen3-Coder-30B-A3B-Instruct UD-Q4_K_XL": "Qwen3-Coder-30B",
+    "GLM-4.7-Flash UD-Q4_K_XL": "GLM-4.7-Flash",
+    "Nanbeige4.3-33B Q4_K_M": "Nanbeige4.3-33B",
 }
 MODELS = list(dict.fromkeys(r["model"] for r in ROWS))
 CELL = {(r["model"], r["task"]): r for r in ROWS}
@@ -47,7 +51,7 @@ def title(fig, t, text, sub):
 
 def heatmap(t, mode):
     """Minutes per task; failed tasks shown as neutral cells with the test score."""
-    fig, ax = plt.subplots(figsize=(9, 4.6))
+    fig, ax = plt.subplots(figsize=(9, 6.4))
     style(fig, ax, t)
     ax.spines["bottom"].set_visible(False)
     cmap = LinearSegmentedColormap.from_list("seq", t["ramp"])
@@ -64,7 +68,7 @@ def heatmap(t, mode):
                 txt = f"{mins:.0f}" if mins >= 10 else f"{mins:.1f}"
                 tc = "#ffffff" if (dark_cell if mode == "light" else frac ** 0.5 < 0.7) else "#0b0b0b"
             else:
-                color, txt, tc = t["neutral"], "✗ " + r["tests"].replace("build error", "build"), t["ink2"]
+                color, txt, tc = t["neutral"], "✗ " + r["tests"].replace("test build error", "tests\u2192build").replace("build error", "build"), t["ink2"]
             ax.add_patch(plt.Rectangle((j + 0.03, i + 0.05), 0.94, 0.9, color=color, lw=0))
             ax.text(j + 0.5, i + 0.5, txt, ha="center", va="center", fontsize=9.5, color=tc)
         n = sum(CELL[(m, x)]["passed"] == "True" for x in TASKS)
@@ -76,7 +80,7 @@ def heatmap(t, mode):
     ax.xaxis.tick_top()
     title(fig, t, "Rust tasks: minutes to a passing solution",
           "Cell = wall-clock minutes over all rounds (stronger color = slower). ✗ = failed, with hidden tests passed / total.")
-    fig.subplots_adjust(left=0.19, right=0.99, top=0.80, bottom=0.03)
+    fig.subplots_adjust(left=0.19, right=0.99, top=0.83, bottom=0.03)
     return fig
 
 
@@ -88,7 +92,7 @@ def tokens_per_second(t, mode):
         w = sum(int(r["gen_tokens"]) for r in rs)
         speed.append(sum(float(r["tps"]) * int(r["gen_tokens"]) for r in rs) / w)
     order = sorted(range(len(MODELS)), key=lambda i: speed[i])
-    fig, ax = plt.subplots(figsize=(9, 4.2))
+    fig, ax = plt.subplots(figsize=(9, 5.4))
     style(fig, ax, t)
     y = range(len(order))
     ax.barh(y, [speed[i] for i in order], height=0.6, color=t["blue"], edgecolor=t["surface"], linewidth=2)
@@ -100,7 +104,7 @@ def tokens_per_second(t, mode):
     ax.set_xlabel("tokens / s (decode)")
     title(fig, t, "Generation speed during the eval",
           "Mean decode speed over all rounds, weighted by generated tokens. GLM-5.4 is a cloud API (end-to-end rate).")
-    fig.subplots_adjust(left=0.19, right=0.97, top=0.82, bottom=0.13)
+    fig.subplots_adjust(left=0.19, right=0.97, top=0.86, bottom=0.10)
     return fig
 
 

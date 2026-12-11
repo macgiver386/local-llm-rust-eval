@@ -11,6 +11,12 @@ Inkling-2-Mini Q8_0,inkling-2-mini,t3,True,6/6,1,13.8,21446,26.0,0,
 Inkling-2-Mini Q8_0,inkling-2-mini,t4,True,7/7,1,13.2,20538,25.9,2,
 Inkling-2-Mini Q8_0,inkling-2-mini,t4r,True,11/11,3,9.1,9480,25.8,0,
 Inkling-2-Mini Q8_0,inkling-2-mini,t5,True,9/9,1,18.9,29990,26.5,0,
+Qwen4-35B-A3B UD-Q4_K_XL (Rust-FT + MTP),qwen4-35b-a3b-fasti,t1,True,21/21,1,2.2,7248,57.4,0,
+Qwen4-35B-A3B UD-Q4_K_XL (Rust-FT + MTP),qwen4-35b-a3b-fasti,t2,True,21/21,1,1.1,3726,55.6,0,
+Qwen4-35B-A3B UD-Q4_K_XL (Rust-FT + MTP),qwen4-35b-a3b-fasti,t3,True,6/6,3,9.6,29646,56.1,0,
+Qwen4-35B-A3B UD-Q4_K_XL (Rust-FT + MTP),qwen4-35b-a3b-fasti,t4,True,7/7,3,7.8,24416,60.9,0,
+Qwen4-35B-A3B UD-Q4_K_XL (Rust-FT + MTP),qwen4-35b-a3b-fasti,t4r,True,11/11,1,3.6,11776,55.1,1,
+Qwen4-35B-A3B UD-Q4_K_XL (Rust-FT + MTP),qwen4-35b-a3b-fasti,t5,False,8/9,2,13.5,43219,54.8,0,
 Ornith-1.5-122B-A10B UD-Q4_K_XL,ornith-1.5-122b-a10b,t1,True,21/21,1,32.7,17956,10.1,1,
 Ornith-1.5-122B-A10B UD-Q4_K_XL,ornith-1.5-122b-a10b,t2,True,21/21,2,31.9,18742,10.1,0,
 Ornith-1.5-122B-A10B UD-Q4_K_XL,ornith-1.5-122b-a10b,t3,True,6/6,1,39.0,23119,9.9,0,
@@ -47,3 +53,21 @@ Qwen3.6-35B-A3B UD-Q4_K_XL,qwen3.6-35b-a3b,t3,True,6/6,2,3.5,11559,56.3,0,
 Qwen3.6-35B-A3B UD-Q4_K_XL,qwen3.6-35b-a3b,t4,False,build error,3,27.2,84343,54.4,0,error[E0382]: use of moved value: `f`
 Qwen3.6-35B-A3B UD-Q4_K_XL,qwen3.6-35b-a3b,t4r,False,build error,3,26.4,75260,54.4,0,error[E0382]: borrow of moved value: `windows`
 Qwen3.6-35B-A3B UD-Q4_K_XL,qwen3.6-35b-a3b,t5,False,7/9,2,25.6,78870,53.0,0,
+Qwen3-Coder-30B-A3B-Instruct UD-Q4_K_XL,qwen3-coder-30b-a3b-instruct,t1,False,19/21,2,2.2,2579,45.5,2,
+Qwen3-Coder-30B-A3B-Instruct UD-Q4_K_XL,qwen3-coder-30b-a3b-instruct,t2,False,test build error,1,0.4,1031,45.0,0,
+Qwen3-Coder-30B-A3B-Instruct UD-Q4_K_XL,qwen3-coder-30b-a3b-instruct,t3,False,test build error,1,0.5,1219,46.2,1,
+Qwen3-Coder-30B-A3B-Instruct UD-Q4_K_XL,qwen3-coder-30b-a3b-instruct,t4,False,build error,3,0.7,1723,45.7,0,error[E0277]: the trait bound `Option<_>: Clone` is not satisfied
+Qwen3-Coder-30B-A3B-Instruct UD-Q4_K_XL,qwen3-coder-30b-a3b-instruct,t4r,False,test build error,3,0.6,1498,46.2,0,
+Qwen3-Coder-30B-A3B-Instruct UD-Q4_K_XL,qwen3-coder-30b-a3b-instruct,t5,False,build error,3,0.8,2138,45.8,0,error[E0521]: borrowed data escapes outside of method
+GLM-4.7-Flash UD-Q4_K_XL,glm-4.7-flash,t1,False,test build error,2,7.2,11765,39.2,3,
+GLM-4.7-Flash UD-Q4_K_XL,glm-4.7-flash,t2,True,21/21,1,1.5,3524,40.7,0,
+GLM-4.7-Flash UD-Q4_K_XL,glm-4.7-flash,t3,False,build error,3,45.2,72336,35.2,0,error[E0308]: mismatched types
+GLM-4.7-Flash UD-Q4_K_XL,glm-4.7-flash,t4,False,build error,3,5.3,11821,39.9,0,error[E0308]: mismatched types
+GLM-4.7-Flash UD-Q4_K_XL,glm-4.7-flash,t4r,False,build error,3,3.6,7563,40.2,0,error[E0382]: use of moved value: `work`
+GLM-4.7-Flash UD-Q4_K_XL,glm-4.7-flash,t5,False,build error,3,4.0,8223,40.0,0,error[E0599]: no method named `capacity` found for struct `Arc<Semaphore>` in th
+Nanbeige4.3-33B Q4_K_M,nanbeige4.3-33b,t1,False,build error,3,515.1,192000,6.2,0,
+Nanbeige4.3-33B Q4_K_M,nanbeige4.3-33b,t2,True,21/21,1,158.2,60615,6.4,0,
+Nanbeige4.3-33B Q4_K_M,nanbeige4.3-33b,t3,False,unusable,0,0.0,0,0.0,0,
+Nanbeige4.3-33B Q4_K_M,nanbeige4.3-33b,t4,False,unusable,0,0.0,0,0.0,0,
+Nanbeige4.3-33B Q4_K_M,nanbeige4.3-33b,t4r,False,unusable,0,0.0,0,0.0,0,
+Nanbeige4.3-33B Q4_K_M,nanbeige4.3-33b,t5,False,unusable,0,0.0,0,0.0,0,

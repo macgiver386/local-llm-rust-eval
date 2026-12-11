@@ -1,0 +1,74 @@
+id: repair-e0599-instant-saturating-add
+category: 03_diagnostica_repair
+conventions:
+  - "§6 Safety, types and errors"
+  - "§8 Bounds and limits"
+title: "Fix E0599: `std::time::Instant` non ha `saturating_add` (usare `checked_add` o `saturating_duration_since`)"
+
+turns:
+  - user: |
+      Implementa `pub fn remaining_window(start: std::time::Instant, window: std::time::Duration, now: std::time::Instant) -> std::time::Duration`
+      senza mai andare in panic anche con `window = Duration::MAX` o `now < start`.
+    thinking: |
+      Uso `start.saturating_add(window)` per calcolare la fine finestra.
+    assistant: |
+      ```rust
+      use std::time::{Duration, Instant};
+
+      pub fn remaining_window(start: Instant, window: Duration, now: Instant) -> Duration {
+          let end = start.saturating_add(window);
+          end.saturating_duration_since(now)
+      }
+      ```
+  - user: |
+      cargo build reported:
+      ```
+      error[E0599]: no method named `saturating_add` found for struct `Instant` in the current scope
+      ```
+      Fix every problem and deliver the complete corrected `src/lib.rs` in one ```rust block.
+    thinking: |
+      Causa esatta di `E0599`:
+      - `std::time::Instant` espone `checked_add(Duration) -> Option<Instant>` e `saturating_duration_since(Instant) -> Duration`,
+        MA NON ha `saturating_add`!
+      - Inoltre, per calcolare quanto resta di `window` a partire da `start` rispetto a `now`, non serve
+        nemmeno sommare `start + window` (che potrebbe fare overflow su `Instant` con `Duration::MAX`!):
+        basta calcolare `elapsed = now.saturating_duration_since(start)` e poi `window.saturating_sub(elapsed)`!
+      - Verifichiamo i casi limite:
+        - `now < start`: `elapsed == Duration::ZERO` → restituisce `window`.
+        - `window == Duration::MAX`: nessun overflow su `Instant`, funziona sempre in O(1) senza panic!
+        - `elapsed >= window`: `saturating_sub` restituisce `Duration::ZERO`.
+    assistant: |
+      ```rust
+      use std::time::{Duration, Instant};
+
+      /// Returns the remaining duration of `[start, start + window)` at timestamp `now`,
+      /// saturating at zero without overflowing `Instant`.
+      #[must_use]
+      pub fn remaining_window(start: Instant, window: Duration, now: Instant) -> Duration {
+          let elapsed = now.saturating_duration_since(start);
+          window.saturating_sub(elapsed)
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[test]
+    fn handles_max_duration_and_past_now() {
+        let t0 = Instant::now();
+        assert_eq!(
+            remaining_window(t0, Duration::from_secs(10), t0 + Duration::from_secs(4)),
+            Duration::from_secs(6)
+        );
+        assert_eq!(
+            remaining_window(t0, Duration::from_secs(10), t0 + Duration::from_secs(15)),
+            Duration::ZERO
+        );
+        assert_eq!(
+            remaining_window(t0, Duration::MAX, t0),
+            Duration::MAX
+        );
+    }

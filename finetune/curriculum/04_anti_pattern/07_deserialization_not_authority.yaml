@@ -1,0 +1,123 @@
+id: antipattern-deserialization-is-not-authority
+category: 04_anti_pattern
+conventions:
+  - "§6 Safety, types and errors (successful deserialization is syntax, not business validity)"
+  - "§7 Data and authority"
+title: "Anti-pattern: confondere la deserializzazione sintattica con la validità di dominio"
+
+turns:
+  - user: |
+      Spiega perché deserializzare una struct raw (`RawWindow { min_ms: u32, max_ms: u32, version: u8 }`)
+      non garantisce validità di dominio, e implementa `ValidatedWindow::try_from_raw(raw: RawWindow) -> Result<Self, WindowError>`
+      (`std` only, `unsafe_code = forbid`, `clippy -D clippy::all`) che:
+      - Accetta solo `version == 1` (`WindowError::UnsupportedVersion(u8)`),
+      - Richiede `min_ms >= 1` (`WindowError::ZeroMin`),
+      - Richiede `min_ms <= max_ms` (`WindowError::InvertedRange`),
+      - Richiede `max_ms <= 60_000` (`WindowError::MaxTooLarge`).
+      Consegna `src/lib.rs` in un solo blocco ```rust (senza test inline).
+    thinking: |
+      Convenzione §6: "successful deserialization is syntax, not authority or business validity".
+      1. Teniamo separato il DTO sintattico (`RawWindow`, campi pubblici) dal tipo di dominio
+         (`ValidatedWindow`, campi privati costruibili SOLO via `try_from_raw`).
+      2. Così il resto del codice che riceve `ValidatedWindow` ha la garanzia a tempo di compilazione
+         che versione, limiti e invariante cross-field (`min_ms <= max_ms`) sono già stati verificati!
+      3. Ordine esplicito dei controlli: versione -> `min_ms == 0` -> `min_ms > max_ms` -> `max_ms > 60_000`.
+    assistant: |
+      ### Perché deserializzare non basta
+      La deserializzazione dimostra solo che i tipi sintattici (`u8`, `u32`) combaciano con il wire format; non verifica versioni supportate, limiti operativi né invarianti tra campi (`min_ms <= max_ms`).
+
+      ### Separazione DTO sintattico → tipo di dominio validato
+      ```rust
+      const SUPPORTED_VERSION: u8 = 1;
+      const MAX_ALLOWED_MS: u32 = 60_000;
+
+      /// Unvalidated wire representation (syntax only).
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub struct RawWindow {
+          pub version: u8,
+          pub min_ms: u32,
+          pub max_ms: u32,
+      }
+
+      /// Domain validation errors returned when promoting [`RawWindow`] to [`ValidatedWindow`].
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub enum WindowError {
+          UnsupportedVersion(u8),
+          ZeroMin,
+          InvertedRange,
+          MaxTooLarge,
+      }
+
+      /// Domain-validated timing window; fields are private so invalid states cannot be constructed.
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub struct ValidatedWindow {
+          min_ms: u32,
+          max_ms: u32,
+      }
+
+      impl ValidatedWindow {
+          /// Validates version, bounds, and cross-field invariants before constructing the domain type.
+          ///
+          /// # Errors
+          ///
+          /// Returns [`WindowError`] if any invariant fails.
+          pub const fn try_from_raw(raw: RawWindow) -> Result<Self, WindowError> {
+              if raw.version != SUPPORTED_VERSION {
+                  return Err(WindowError::UnsupportedVersion(raw.version));
+              }
+              if raw.min_ms == 0 {
+                  return Err(WindowError::ZeroMin);
+              }
+              if raw.min_ms > raw.max_ms {
+                  return Err(WindowError::InvertedRange);
+              }
+              if raw.max_ms > MAX_ALLOWED_MS {
+                  return Err(WindowError::MaxTooLarge);
+              }
+              Ok(Self {
+                  min_ms: raw.min_ms,
+                  max_ms: raw.max_ms,
+              })
+          }
+
+          /// Returns the validated minimum bound in milliseconds.
+          #[must_use]
+          pub const fn min_ms(self) -> u32 {
+              self.min_ms
+          }
+
+          /// Returns the validated maximum bound in milliseconds.
+          #[must_use]
+          pub const fn max_ms(self) -> u32 {
+              self.max_ms
+          }
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[test]
+    fn enforces_version_and_cross_field_invariants() {
+        assert_eq!(
+            ValidatedWindow::try_from_raw(RawWindow { version: 2, min_ms: 10, max_ms: 20 }),
+            Err(WindowError::UnsupportedVersion(2))
+        );
+        assert_eq!(
+            ValidatedWindow::try_from_raw(RawWindow { version: 1, min_ms: 0, max_ms: 20 }),
+            Err(WindowError::ZeroMin)
+        );
+        assert_eq!(
+            ValidatedWindow::try_from_raw(RawWindow { version: 1, min_ms: 50, max_ms: 20 }),
+            Err(WindowError::InvertedRange)
+        );
+        assert_eq!(
+            ValidatedWindow::try_from_raw(RawWindow { version: 1, min_ms: 10, max_ms: 60_001 }),
+            Err(WindowError::MaxTooLarge)
+        );
+        let ok = ValidatedWindow::try_from_raw(RawWindow { version: 1, min_ms: 10, max_ms: 100 }).unwrap();
+        assert_eq!((ok.min_ms(), ok.max_ms()), (10, 100));
+    }

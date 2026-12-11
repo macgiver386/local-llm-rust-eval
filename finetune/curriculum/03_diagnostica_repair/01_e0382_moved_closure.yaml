@@ -1,0 +1,123 @@
+id: repair-e0382-moved-closure-thread-scope
+category: 03_diagnostica_repair
+conventions:
+  - "§6 Ownership, API and traits"
+  - "§6 Async and concurrency"
+title: "Fix E0382: closure `f: F + Sync` mossa nel primo thread di `std::thread::scope`"
+
+turns:
+  - user: |
+      Implementa `pub fn map_parallel<T, R, F>(items: Vec<T>, workers: std::num::NonZeroUsize, f: F) -> Vec<R>`
+      con `T: Send, R: Send, F: Fn(T) -> R + Sync`, usando `std::thread::scope` senza `Clone` su `T` o `F`.
+    thinking: |
+      Bozza iniziale con `move ||` dentro il ciclo di spawn.
+    assistant: |
+      ```rust
+      use std::collections::VecDeque;
+      use std::num::NonZeroUsize;
+      use std::sync::Mutex;
+
+      pub fn map_parallel<T, R, F>(items: Vec<T>, workers: NonZeroUsize, f: F) -> Vec<R>
+      where
+          T: Send,
+          R: Send,
+          F: Fn(T) -> R + Sync,
+      {
+          if items.is_empty() {
+              return Vec::new();
+          }
+          let n = workers.get().min(items.len());
+          let queue = Mutex::new(items.into_iter().enumerate().collect::<VecDeque<_>>());
+          let out = Mutex::new(Vec::new());
+          std::thread::scope(|s| {
+              for _ in 0..n {
+                  s.spawn(move || loop {
+                      let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                      let Some((idx, item)) = next else { break };
+                      let val = f(item);
+                      out.lock().unwrap_or_else(|e| e.into_inner()).push((idx, val));
+                  });
+              }
+          });
+          let mut res = out.into_inner().unwrap_or_else(|e| e.into_inner());
+          res.sort_by_key(|(i, _)| *i);
+          res.into_iter().map(|(_, v)| v).collect()
+      }
+      ```
+  - user: |
+      cargo build reported:
+      ```
+      error[E0382]: use of moved value: `f`
+      error[E0382]: use of moved value: `queue`
+      error[E0382]: use of moved value: `out`
+      ```
+      Fix every problem and deliver the complete corrected `src/lib.rs` in one ```rust block.
+    thinking: |
+      Causa esatta di `E0382`:
+      - Usando `s.spawn(move || ...)` in un ciclo `for _ in 0..n`, la prima iterazione sposta per
+        valore `f`, `queue` e `out` dentro la prima closure. Alla seconda iterazione sono già stati mossi!
+      - In `std::thread::scope`, i thread sono garantiti terminare prima della fine dello scope:
+        quindi NON serve spostare `f`, `queue` e `out` per valore! Basta prendere riferimenti condivisi
+        (`let f_ref = &f; let queue_ref = &queue; let out_ref = &out;`) oppure omettere `move` così la
+        closure cattura `&f`, `&queue`, `&out` per riferimento (`&F` è `Send` perché `F: Sync`,
+        `&Mutex<...>` è `Send` perché `T: Send`).
+      - Nessun `Arc`, nessun `Clone`, compilazione e Clippy puliti al 1° colpo!
+    assistant: |
+      ```rust
+      use std::collections::VecDeque;
+      use std::num::NonZeroUsize;
+      use std::sync::Mutex;
+
+      /// Applies `f` to every item in `items` using at most `workers` scoped threads,
+      /// returning results in original input order.
+      pub fn map_parallel<T, R, F>(items: Vec<T>, workers: NonZeroUsize, f: F) -> Vec<R>
+      where
+          T: Send,
+          R: Send,
+          F: Fn(T) -> R + Sync,
+      {
+          if items.is_empty() {
+              return Vec::new();
+          }
+          let n = workers.get().min(items.len());
+          let queue = Mutex::new(items.into_iter().enumerate().collect::<VecDeque<_>>());
+          let out = Mutex::new(Vec::new());
+          let f_ref = &f;
+          let queue_ref = &queue;
+          let out_ref = &out;
+
+          std::thread::scope(|s| {
+              for _ in 0..n {
+                  s.spawn(move || loop {
+                      let next = queue_ref
+                          .lock()
+                          .unwrap_or_else(|e| e.into_inner())
+                          .pop_front();
+                      let Some((idx, item)) = next else { break };
+                      let val = f_ref(item);
+                      out_ref
+                          .lock()
+                          .unwrap_or_else(|e| e.into_inner())
+                          .push((idx, val));
+                  });
+              }
+          });
+
+          let mut res = out.into_inner().unwrap_or_else(|e| e.into_inner());
+          res.sort_by_key(|(i, _)| *i);
+          res.into_iter().map(|(_, v)| v).collect()
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+    use std::num::NonZeroUsize;
+
+    #[test]
+    fn maps_in_order() {
+        let out = map_parallel(vec![1, 2, 3, 4], NonZeroUsize::new(2).unwrap(), |x| x * 3);
+        assert_eq!(out, vec![3, 6, 9, 12]);
+    }

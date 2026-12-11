@@ -1,0 +1,180 @@
+id: rust-progress-monitor-stall-throughput
+category: 01_pattern_rust
+conventions:
+  - "§8 Bounds and limits (Long-running loads and phases)"
+  - "§6 Safety, types and errors"
+title: "Progress monitor con stall window e throughput floor (senza float)"
+
+turns:
+  - user: |
+      Implementa un `ProgressMonitor` in Rust (edition 2021, std only, `unsafe_code = forbid`,
+      `clippy -D clippy::all`) per fasi di caricamento lunghe la cui durata cresce con l'input:
+      - `pub enum MonitorVerdict { Continue, Stop(StopReason) }` (`Debug, Clone, Copy, PartialEq, Eq`)
+      - `pub enum StopReason { Stalled, TooSlow, DeadlineExceeded }` (`Debug, Clone, Copy, PartialEq, Eq`)
+        con `pub const fn reason_code(self) -> &'static str` (`"load-stalled"`, `"load-too-slow"`, `"load-deadline"`).
+      - `pub struct ProgressMonitor` con:
+        - `pub fn new(start: Instant, stall_window: Duration, min_items_per_sec: u64, grace_window: Duration, outer_deadline: Duration) -> Self`
+        - `pub fn record(&mut self, committed_total: u64, now: Instant) -> MonitorVerdict`
+      Regole:
+      1. Aritmetica intera senza overflow (`u128`) e `saturating_duration_since` (tempo non-monotono non va in panic).
+      2. Ordine controlli: (a) `now - start >= outer_deadline` -> `Stop(DeadlineExceeded)`;
+         (b) se `committed_total > last_committed`, aggiorna `last_committed = committed_total` e `last_progress_at = now`;
+         (c) se `now - last_progress_at >= stall_window` -> `Stop(Stalled)`;
+         (d) se `now - start >= grace_window` e il throughput medio `committed_total / elapsed_secs` è strettamente inferiore a `min_items_per_sec` (verificato senza divisione per zero: `committed_total * 1_000_000_000 < min_items_per_sec * elapsed_nanos`) -> `Stop(TooSlow)`;
+         altrimenti `Continue`.
+      Consegna `src/lib.rs` in un solo blocco ```rust (senza test inline).
+    thinking: |
+      Progettiamo `ProgressMonitor` con aritmetica intera esatta e zero panic path:
+      1. Stato interno: `start: Instant`, `last_progress_at: Instant`, `last_committed: u64`, più le
+         quattro soglie (`stall_window`, `min_items_per_sec`, `grace_window`, `outer_deadline`).
+      2. In `record(committed_total, now)`:
+         - `elapsed = now.saturating_duration_since(self.start)`.
+         - Controllo (a): se `elapsed >= self.outer_deadline` -> `Stop(StopReason::DeadlineExceeded)`.
+         - Controllo (b): se `committed_total > self.last_committed`, aggiorniamo `last_committed` e
+           portiamo avanti `last_progress_at` (solo se `now > self.last_progress_at`, così un `now`
+           non-monotono nel passato non sposta indietro il cursore).
+         - Controllo (c): `since_progress = now.saturating_duration_since(self.last_progress_at)`.
+           Se `since_progress >= self.stall_window` -> `Stop(StopReason::Stalled)`.
+         - Controllo (d): se `elapsed >= self.grace_window`:
+           confrontiamo `u128::from(self.last_committed).saturating_mul(1_000_000_000)` con
+           `u128::from(self.min_items_per_sec).saturating_mul(elapsed.as_nanos())`.
+           Usiamo `self.last_committed` (monotono) invece del parametro grezzo così un valore minore
+           passato per errore non abbassa il progresso già committato.
+           Se `<` -> `Stop(StopReason::TooSlow)`.
+      3. Tutto senza float, senza divisioni, senza `unwrap` o `expect`.
+    assistant: |
+      ```rust
+      use std::time::{Duration, Instant};
+
+      const NANOS_PER_SEC: u128 = 1_000_000_000;
+
+      /// Stable stop reason reported by [`ProgressMonitor`].
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub enum StopReason {
+          /// No new committed progress occurred within the stall window.
+          Stalled,
+          /// Average throughput fell below the configured floor after the grace window.
+          TooSlow,
+          /// The outer job deadline elapsed.
+          DeadlineExceeded,
+      }
+
+      impl StopReason {
+          /// Returns a stable operator diagnostics reason code.
+          #[must_use]
+          pub const fn reason_code(self) -> &'static str {
+              match self {
+                  Self::Stalled => "load-stalled",
+                  Self::TooSlow => "load-too-slow",
+                  Self::DeadlineExceeded => "load-deadline",
+              }
+          }
+      }
+
+      /// Verdict produced on each progress observation.
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub enum MonitorVerdict {
+          /// Work is progressing within bounds and may continue.
+          Continue,
+          /// Work should stop cleanly and emit diagnostics with the given reason.
+          Stop(StopReason),
+      }
+
+      /// Monitors long-running loads by stall window, throughput floor, and outer deadline.
+      pub struct ProgressMonitor {
+          start: Instant,
+          last_progress_at: Instant,
+          last_committed: u64,
+          stall_window: Duration,
+          min_items_per_sec: u64,
+          grace_window: Duration,
+          outer_deadline: Duration,
+      }
+
+      impl ProgressMonitor {
+          /// Creates a new monitor starting at `start`.
+          #[must_use]
+          pub const fn new(
+              start: Instant,
+              stall_window: Duration,
+              min_items_per_sec: u64,
+              grace_window: Duration,
+              outer_deadline: Duration,
+          ) -> Self {
+              Self {
+                  start,
+                  last_progress_at: start,
+                  last_committed: 0,
+                  stall_window,
+                  min_items_per_sec,
+                  grace_window,
+                  outer_deadline,
+              }
+          }
+
+          /// Records the cumulative `committed_total` at timestamp `now` and returns a verdict.
+          pub fn record(&mut self, committed_total: u64, now: Instant) -> MonitorVerdict {
+              let elapsed = now.saturating_duration_since(self.start);
+              if elapsed >= self.outer_deadline {
+                  return MonitorVerdict::Stop(StopReason::DeadlineExceeded);
+              }
+
+              if committed_total > self.last_committed {
+                  self.last_committed = committed_total;
+                  if now > self.last_progress_at {
+                      self.last_progress_at = now;
+                  }
+              }
+
+              let since_progress = now.saturating_duration_since(self.last_progress_at);
+              if since_progress >= self.stall_window {
+                  return MonitorVerdict::Stop(StopReason::Stalled);
+              }
+
+              if elapsed >= self.grace_window {
+                  let lhs = u128::from(self.last_committed).saturating_mul(NANOS_PER_SEC);
+                  let rhs = u128::from(self.min_items_per_sec).saturating_mul(elapsed.as_nanos());
+                  if lhs < rhs {
+                      return MonitorVerdict::Stop(StopReason::TooSlow);
+                  }
+              }
+
+              MonitorVerdict::Continue
+          }
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[test]
+    fn detects_stall_slow_and_deadline() {
+        let t0 = Instant::now();
+        let mut mon = ProgressMonitor::new(
+            t0,
+            Duration::from_secs(5),
+            10,
+            Duration::from_secs(2),
+            Duration::from_secs(30),
+        );
+        assert_eq!(mon.record(25, t0 + Duration::from_secs(2)), MonitorVerdict::Continue);
+        // Throughput dropped below 10 items/s (25 items in 4s = 6.25/s)
+        assert_eq!(
+            mon.record(25, t0 + Duration::from_secs(4)),
+            MonitorVerdict::Stop(StopReason::TooSlow)
+        );
+        // Stalled for >= 5s since t0+2s
+        assert_eq!(
+            mon.record(25, t0 + Duration::from_secs(7)),
+            MonitorVerdict::Stop(StopReason::Stalled)
+        );
+        // Outer deadline wins first
+        assert_eq!(
+            mon.record(1000, t0 + Duration::from_secs(30)),
+            MonitorVerdict::Stop(StopReason::DeadlineExceeded)
+        );
+        assert_eq!(StopReason::Stalled.reason_code(), "load-stalled");
+    }

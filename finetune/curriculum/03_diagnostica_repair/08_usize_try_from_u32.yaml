@@ -1,0 +1,77 @@
+id: repair-e0277-usize-try-from-u32
+category: 03_diagnostica_repair
+conventions:
+  - "§6 Safety, types and errors (explicit checked conversions)"
+title: "Fix E0277: `usize: From<u32>` non esiste (usare `usize::try_from` con errore tipizzato)"
+
+turns:
+  - user: |
+      Implementa `pub fn allocate_slots(count: u32, max_slots: usize) -> Result<Vec<u8>, SlotError>`
+      (`pub enum SlotError { Overflow, ExceedsLimit }` con `Debug, Clone, Copy, PartialEq, Eq`)
+      senza usare `as usize`.
+    thinking: |
+      Uso `usize::from(count)` per convertire `u32` in `usize`.
+    assistant: |
+      ```rust
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub enum SlotError {
+          Overflow,
+          ExceedsLimit,
+      }
+
+      pub fn allocate_slots(count: u32, max_slots: usize) -> Result<Vec<u8>, SlotError> {
+          let n = usize::from(count);
+          if n > max_slots {
+              return Err(SlotError::ExceedsLimit);
+          }
+          Ok(vec![0u8; n])
+      }
+      ```
+  - user: |
+      cargo build reported:
+      ```
+      error[E0277]: the trait bound `usize: From<u32>` is not satisfied
+      ```
+      Fix every problem and deliver the complete corrected `src/lib.rs` in one ```rust block.
+    thinking: |
+      Causa esatta di `E0277`:
+      - Rust non implementa `From<u32> for usize` perché `usize` può essere 16-bit su alcune piattaforme!
+      - Invece di ricorrere a `count as usize` (che troncherebbe silenziosamente su target 16-bit),
+        usiamo `usize::try_from(count).map_err(|_| SlotError::Overflow)?`, che è portabile, esplicito
+        e zero-panic.
+    assistant: |
+      ```rust
+      /// Errors returned by [`allocate_slots`].
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub enum SlotError {
+          /// `count` cannot be represented as `usize` on this target.
+          Overflow,
+          /// `count` exceeded `max_slots`.
+          ExceedsLimit,
+      }
+
+      /// Allocates a zeroed slot buffer after explicit `u32 -> usize` conversion and bound checking.
+      ///
+      /// # Errors
+      ///
+      /// Returns [`SlotError::Overflow`] or [`SlotError::ExceedsLimit`].
+      pub fn allocate_slots(count: u32, max_slots: usize) -> Result<Vec<u8>, SlotError> {
+          let n = usize::try_from(count).map_err(|_| SlotError::Overflow)?;
+          if n > max_slots {
+              return Err(SlotError::ExceedsLimit);
+          }
+          Ok(vec![0u8; n])
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[test]
+    fn converts_and_bounds_cleanly() {
+        assert_eq!(allocate_slots(4, 10), Ok(vec![0, 0, 0, 0]));
+        assert_eq!(allocate_slots(11, 10), Err(SlotError::ExceedsLimit));
+    }

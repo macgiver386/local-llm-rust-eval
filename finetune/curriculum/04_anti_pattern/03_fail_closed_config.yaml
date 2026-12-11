@@ -1,0 +1,130 @@
+id: antipattern-fail-closed-no-silent-defaults
+category: 04_anti_pattern
+conventions:
+  - "§6 Ownership, API and traits (no boolean modes, validated types)"
+  - "§8 Bounds and limits (fail closed, no silent defaults)"
+title: "Anti-pattern: fallback silenziosi e parametri booleani ambigui in configurazione"
+
+turns:
+  - user: |
+      Questo codice di parsing configurazione ha due anti-pattern rispetto alle convenzioni:
+      usa un fallback silenzioso (`unwrap_or(60)`) su un timeout mancante/invalido e un booleano
+      pubblico (`strict: bool`). Riscrivilo in modo fail-closed con un enum di modalità esplicito
+      (`TlsMode { Required, DisabledForLocalTest }`) e un tipo validato `TimeoutSecs` (1..=300).
+      Consegna `src/lib.rs` (`std` only, `unsafe_code = forbid`, `clippy -D clippy::all`, senza test inline).
+    thinking: |
+      1. Mai fallback silenziosi su parametri di sicurezza o limiti richiesti: se `timeout_secs` manca,
+         non è un numero canonico o è fuori da `1..=300`, si fallisce chiusi con errore tipizzato
+         (`ConfigError::Missing`, `ConfigError::InvalidTimeout`, `ConfigError::InvalidTlsMode`).
+      2. Mai booleani ambigui nelle API pubbliche (`strict: bool` non chiarisce il contratto):
+         usiamo `pub enum TlsMode { Required, DisabledForLocalTest }` e una newtype validata
+         `TimeoutSecs(u16)` con `TimeoutSecs::new(secs: u16) -> Result<Self, ConfigError>` e `get(self) -> u16`.
+      3. Anche `tls_mode` deve essere esplicito (niente default silenzioso che disabilita TLS!).
+    assistant: |
+      ```rust
+      /// Explicit TLS enforcement mode (replaces ambiguous boolean flags).
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub enum TlsMode {
+          /// TLS is mandatory for all connections.
+          Required,
+          /// TLS is disabled strictly for isolated local test fixtures.
+          DisabledForLocalTest,
+      }
+
+      /// Validated timeout bounded to `1..=300` seconds.
+      #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+      pub struct TimeoutSecs(u16);
+
+      impl TimeoutSecs {
+          /// Constructs a validated timeout in the inclusive range `1..=300`.
+          ///
+          /// # Errors
+          ///
+          /// Returns [`ConfigError::InvalidTimeout`] if `secs` is `0` or greater than `300`.
+          pub const fn new(secs: u16) -> Result<Self, ConfigError> {
+              if secs >= 1 && secs <= 300 {
+                  Ok(Self(secs))
+              } else {
+                  Err(ConfigError::InvalidTimeout)
+              }
+          }
+
+          /// Returns the validated number of seconds.
+          #[must_use]
+          pub const fn get(self) -> u16 {
+              self.0
+          }
+      }
+
+      /// Typed configuration validation errors (fail-closed, no silent fallbacks).
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub enum ConfigError {
+          /// A required configuration key was not supplied.
+          Missing(&'static str),
+          /// `timeout_secs` was malformed or outside `1..=300`.
+          InvalidTimeout,
+          /// `tls_mode` was not a recognized explicit variant.
+          InvalidTlsMode,
+      }
+
+      /// Validated client configuration.
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub struct ClientConfig {
+          pub timeout: TimeoutSecs,
+          pub tls: TlsMode,
+      }
+
+      /// Parses required `timeout_secs` and `tls_mode` settings fail-closed.
+      ///
+      /// # Errors
+      ///
+      /// Returns [`ConfigError`] when any required field is absent, malformed, or out of range.
+      pub fn parse_client_config(
+          timeout_raw: Option<&str>,
+          tls_raw: Option<&str>,
+      ) -> Result<ClientConfig, ConfigError> {
+          let timeout_str = timeout_raw.ok_or(ConfigError::Missing("timeout_secs"))?;
+          let parsed: u16 = timeout_str
+              .parse()
+              .map_err(|_| ConfigError::InvalidTimeout)?;
+          let timeout = TimeoutSecs::new(parsed)?;
+
+          let tls_str = tls_raw.ok_or(ConfigError::Missing("tls_mode"))?;
+          let tls = match tls_str {
+              "required" => TlsMode::Required,
+              "disabled_for_local_test" => TlsMode::DisabledForLocalTest,
+              _ => return Err(ConfigError::InvalidTlsMode),
+          };
+
+          Ok(ClientConfig { timeout, tls })
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[test]
+    fn fails_closed_on_missing_or_invalid() {
+        assert_eq!(
+            parse_client_config(None, Some("required")),
+            Err(ConfigError::Missing("timeout_secs"))
+        );
+        assert_eq!(
+            parse_client_config(Some("0"), Some("required")),
+            Err(ConfigError::InvalidTimeout)
+        );
+        assert_eq!(
+            parse_client_config(Some("301"), Some("required")),
+            Err(ConfigError::InvalidTimeout)
+        );
+        assert_eq!(
+            parse_client_config(Some("30"), Some("false")),
+            Err(ConfigError::InvalidTlsMode)
+        );
+        let cfg = parse_client_config(Some("30"), Some("required")).unwrap();
+        assert_eq!(cfg.timeout.get(), 30);
+        assert_eq!(cfg.tls, TlsMode::Required);
+    }

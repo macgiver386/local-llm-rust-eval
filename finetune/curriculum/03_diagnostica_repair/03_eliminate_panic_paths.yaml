@@ -1,0 +1,62 @@
+id: repair-panic-paths-indexing-unwrap
+category: 03_diagnostica_repair
+conventions:
+  - "§6 Safety, types and errors"
+  - "§8 Bounds and limits"
+title: "Eliminare panic path (`unwrap`, indexing, slicing) su input non fidato"
+
+turns:
+  - user: |
+      Riscrivi questa funzione in modo da eliminare ogni panic path (`unwrap`, `expect`, indexing/slicing
+      non controllato, overflow aritmetico) restituendo `Option<(u32, u32)>`:
+      ```rust
+      pub fn parse_pair(line: &str) -> Option<(u32, u32)> {
+          let parts: Vec<&str> = line.split(':').collect();
+          let a: u32 = parts[0].parse().unwrap();
+          let b: u32 = parts[1].parse().unwrap();
+          Some((a, a + b))
+      }
+      ```
+      Consegna `src/lib.rs` in un solo blocco ```rust (senza test inline).
+    thinking: |
+      Identifichiamo tutti i panic path presenti nell'originale:
+      1. `parts[0]` e `parts[1]`: panic out-of-bounds se manca `':'`! Inoltre non controlla se ci sono
+         più di due parti (`"1:2:3"`). Usiamo `split_once(':')` e verifichiamo che la seconda parte
+         non contenga `':'` (o rifiutiamo).
+      2. `.parse().unwrap()`: panic su cifre invalide o overflow `u32`! Usiamo `.parse::<u32>().ok()?`.
+      3. `a + b`: overflow panic in debug (e wrap silenzioso in release)! Usiamo `a.checked_add(b)?`.
+      4. Zero allocazioni (`Vec` eliminato), zero `unwrap`, zero indexing, `clippy::all` + lint
+         `unwrap_used`/`expect_used`/`panic`/`indexing_slicing` tutti a 0!
+    assistant: |
+      ```rust
+      /// Parses a strict `a:b` unsigned 32-bit decimal pair and returns `(a, a + b)`.
+      ///
+      /// Returns `None` on malformed input, extra delimiters, non-numeric values, or `u32` overflow.
+      #[must_use]
+      pub fn parse_pair(line: &str) -> Option<(u32, u32)> {
+          let (left, right) = line.split_once(':')?;
+          if right.contains(':') {
+              return None;
+          }
+          let a: u32 = left.parse().ok()?;
+          let b: u32 = right.parse().ok()?;
+          let sum = a.checked_add(b)?;
+          Some((a, sum))
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[test]
+    fn handles_valid_and_hostile_inputs_without_panic() {
+        assert_eq!(parse_pair("10:25"), Some((10, 35)));
+        assert_eq!(parse_pair(""), None);
+        assert_eq!(parse_pair("10"), None);
+        assert_eq!(parse_pair("10:20:30"), None);
+        assert_eq!(parse_pair("abc:1"), None);
+        assert_eq!(parse_pair("4294967295:1"), None);
+    }

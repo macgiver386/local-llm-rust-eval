@@ -1,0 +1,80 @@
+id: repair-e0599-arc-semaphore-owned
+category: 03_diagnostica_repair
+conventions:
+  - "§6 Async and concurrency"
+title: "Fix E0599: `try_acquire_owned` è definito su `Arc<Semaphore>`, non su `&Semaphore`"
+
+turns:
+  - user: |
+      Implementa `pub async fn try_run<T, F>(sem: &std::sync::Arc<tokio::sync::Semaphore>, work: F) -> Option<T>`
+      dove `T: Send + 'static, F: FnOnce() -> T + Send + 'static`, mantenendo il permit finché `work` termina.
+    thinking: |
+      Chiamo `sem.try_acquire_owned()` sul parametro `&Arc<Semaphore>`.
+    assistant: |
+      ```rust
+      use std::sync::Arc;
+      use tokio::sync::Semaphore;
+
+      pub async fn try_run<T, F>(sem: &Arc<Semaphore>, work: F) -> Option<T>
+      where
+          T: Send + 'static,
+          F: FnOnce() -> T + Send + 'static,
+      {
+          let permit = sem.try_acquire_owned().ok()?;
+          tokio::task::spawn_blocking(move || {
+              let _permit = permit;
+              work()
+          })
+          .await
+          .ok()
+      }
+      ```
+  - user: |
+      cargo build reported:
+      ```
+      error[E0599]: no method named `try_acquire_owned` found for struct `Semaphore` in the current scope
+      ```
+      Fix every problem and deliver the complete corrected `src/lib.rs` in one ```rust block.
+    thinking: |
+      Causa esatta di `E0599`:
+      - In `tokio::sync::Semaphore`, `try_acquire_owned(self: Arc<Self>)` prende `Arc<Semaphore>` **per valore**,
+        non `&Arc<Semaphore>`! Quando chiami `sem.try_acquire_owned()` su `&Arc<Semaphore>`, il compilatore
+        dereferenzia `&Arc<Semaphore>` a `&Semaphore` e cerca il metodo su `Semaphore`, dove non esiste.
+      - Soluzione idiomatica: `Arc::clone(sem).try_acquire_owned()`.
+      - Così il permit posseduto (`OwnedSemaphorePermit`) viene mosso direttamente nella closure di
+        `spawn_blocking` (cancellation-safe).
+    assistant: |
+      ```rust
+      use std::sync::Arc;
+      use tokio::sync::Semaphore;
+
+      /// Acquires an owned permit without waiting and runs `work` on Tokio's blocking pool.
+      ///
+      /// Returns `None` if no permit is available or if `work` panics.
+      pub async fn try_run<T, F>(sem: &Arc<Semaphore>, work: F) -> Option<T>
+      where
+          T: Send + 'static,
+          F: FnOnce() -> T + Send + 'static,
+      {
+          let permit = Arc::clone(sem).try_acquire_owned().ok()?;
+          tokio::task::spawn_blocking(move || {
+              let _permit = permit;
+              work()
+          })
+          .await
+          .ok()
+      }
+      ```
+
+rust_verify:
+  deps: 'tokio = { version = "=1.53.1", default-features = false, features = ["rt-multi-thread", "macros", "sync", "time"] }'
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn acquires_and_runs() {
+        let sem = Arc::new(Semaphore::new(1));
+        assert_eq!(try_run(&sem, || 42).await, Some(42));
+        assert_eq!(sem.available_permits(), 1);
+    }

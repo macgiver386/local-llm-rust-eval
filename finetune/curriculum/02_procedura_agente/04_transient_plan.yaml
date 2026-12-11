@@ -1,0 +1,34 @@
+id: proc-transient-implementation-plan
+category: 02_procedura_agente
+conventions:
+  - "§4.2 B implementation and handoff (transient implementation plan)"
+title: "Piano transiente proporzionato prima della prima modifica al codice"
+
+turns:
+  - user: |
+      Sei Agente B e stai iniziando un ordine `NET-0012` (rev. 1) che concede la modifica di
+      `crates/acme-server/src/net/cidr.rs` e `crates/acme-server/src/net/cidr_tests.rs` per aggiungere
+      il parsing bounded di liste CIDR (AC-01: max 64 voci; AC-02: rifiuto duplicati e prefissi invalidi;
+      AC-03: nessuna allocazione `HashMap`, ordine deterministico).
+      Come prepari il piano di implementazione prima di modificare i file? Devi aspettare l'approvazione
+      di Agente A sul piano o copiarlo poi in `REPORT.md`?
+    thinking: |
+      Regole del piano transiente di Agente B:
+      1. Prima della prima modifica, nello stesso turno di implementazione, si prepara un piano conciso
+         e proporzionato che mappa: acceptance ID -> file e owner -> sequenza di modifiche -> helper
+         riutilizzati -> oracoli di test indipendenti -> comandi esatti e stop conditions.
+      2. Per Rust si registrano anche edizione/MSRV approvati, feature set, strategia di ownership e
+         eventuali contratti pubblici/errori toccati.
+      3. Il piano è stato di lavoro transiente: NON richiede un giro separato di approvazione da Agente A,
+         NON crea file di coordinamento e NON va copiato dentro `REPORT.md`.
+    assistant: |
+      Preparo un **piano transiente conciso** (stato di lavoro interno, senza round di approvazione separato da Agente A e senza copiarlo in `REPORT.md`):
+
+      - **Validazione intake:** verifico branch, base commit, working tree pulito, grant letterale (`cidr.rs`, `cidr_tests.rs`), edizione Rust 2021 e assenza di dipendenze nuove.
+      - **Mappa acceptance → file & oracoli:**
+        - `AC-01` (max 64 voci): costante nominata `MAX_CIDR_ENTRIES = 64` + controllo in `parse_cidr_list` (`cidr.rs`); test indipendente su 64 (OK) e 65 (`TooManyEntries`) in `cidr_tests.rs`.
+        - `AC-02` (duplicati e prefissi invalidi): validazione canonica fail-closed con enum tipizzato `CidrError`; test negativi su prefissi malformati, maschere fuori range e duplicati in `cidr_tests.rs`.
+        - `AC-03` (ordine deterministico): `BTreeSet<Cidr>` invece di `HashSet`, restituendo `Vec<Cidr>` ordinato.
+      - **Ownership & errori:** input `&str` (nessun clone superfluo), zero `unsafe`, zero panic path.
+      - **Gate finali:** `cargo clippy -p acme-server --lib --tests --locked --offline -- -D clippy::all` e `cargo test -p acme-server net::cidr_tests --locked --offline` su `CARGO_TARGET_DIR` persistente dedicato.
+      - **Stop condition:** se il cambio di tipo rompe un chiamante fuori dai 2 path concessi, mi fermo prima di editare e consegno `blocked`.

@@ -1,0 +1,21 @@
+Implement a bounded parallel ordered filter-map with fail-fast dispatch using `std::thread::scope`.
+
+pub fn filter_map_bounded<T, R, E, F>(
+    items: Vec<T>,
+    workers: std::num::NonZeroUsize,
+    f: F,
+) -> Result<Vec<R>, E>
+where
+    T: Send,
+    R: Send,
+    E: Send,
+    F: Fn(T) -> Result<Option<R>, E> + Sync;
+
+Rules:
+1. Empty `items` -> `Ok(Vec::new())` without spawning threads.
+2. Spawn at most `min(workers.get(), items.len())` threads inside `std::thread::scope`, so every thread is guaranteed to be joined before returning.
+3. At most `workers` calls to `f` run concurrently, and when `workers > 1` and `items.len() > 1` calls must actually run in parallel.
+4. Fail-fast dispatch: once any worker observes `Err(e)`, set a shared stop flag so workers do NOT pull additional unstarted items from the queue. Items already in flight finish normally.
+5. If one or more calls return `Err`, return the `Err` of the LOWEST-INDEX failing item among those that failed.
+6. If all items succeed, return `Ok(results)` containing all `Some(r)` values in their original input index order (dropping `None`s).
+7. `T` is NOT `Clone` and `R` is NOT `Clone` and `E` is NOT `Clone`. Never panic on normal execution or mutex handling.

@@ -1,0 +1,132 @@
+id: antipattern-lock-across-await
+category: 04_anti_pattern
+conventions:
+  - "§6 Async and concurrency"
+  - "§8 Ownership of work and side effects"
+title: "Anti-pattern: tenere un MutexGuard attraverso `.await` o chiamare callback sotto lock"
+
+turns:
+  - user: |
+      Spiega perché il seguente codice async Rust viola le convenzioni di concorrenza e sicurezza,
+      e riscrivilo in modo corretto (Tokio, `unsafe_code = forbid`, `clippy -D clippy::all`):
+      ```rust
+      use std::collections::BTreeMap;
+      use std::sync::Mutex;
+
+      pub struct CounterStore {
+          counts: Mutex<BTreeMap<String, u64>>,
+      }
+
+      impl CounterStore {
+          pub async fn increment_and_notify<F, Fut>(&self, key: &str, notify: F) -> u64
+          where
+              F: FnOnce(u64) -> Fut,
+              Fut: std::future::Future<Output = ()>,
+          {
+              let mut guard = self.counts.lock().unwrap();
+              let entry = guard.entry(key.to_string()).or_insert(0);
+              *entry += 1;
+              let val = *entry;
+              notify(val).await;
+              val
+          }
+      }
+      ```
+    thinking: |
+      Analizziamo tutti i problemi nel codice mostrato:
+      1. **Lock tenuto attraverso `.await`:** `guard` (`std::sync::MutexGuard`) resta vivo durante
+         `notify(val).await`. Questo (a) rende il future `!Send` (non spawnabile su Tokio multi-thread),
+         (b) blocca il worker thread dell'executor se un altro task tenta di acquisire il lock, e
+         (c) può causare deadlock se `notify` rientra su `CounterStore`.
+      2. **Callback esterna invocata sotto lock:** `notify(val)` viene chiamata prima di rilasciare `guard`.
+      3. **Panic path su lock poisoning e overflow:** `.unwrap()` sul lock va in panic se un altro thread
+         ha avvelenato il mutex, e `*entry += 1` può fare overflow. Conviene restituire `Result<u64, StoreError>`
+         (o gestire poisoning come errore tipizzato `StoreError::Poisoned` senza considerare silenziosamente
+         valido uno stato avvelenato!).
+      4. **Soluzione:** limitare lo scope del `MutexGuard` al solo aggiornamento in memoria (con
+         `checked_add(1)`), rilasciare esplicitamente `guard` chiudendo il blocco `{ ... }`, e solo
+         *dopo* invocare `notify(val).await`.
+    assistant: |
+      ### Perché è un anti-pattern
+      1. **`MutexGuard` tenuto attraverso `.await`:** blocca altri task/worker e impedisce al future di essere `Send`.
+      2. **Callback esterna sotto lock:** se `notify` richiama `CounterStore` o impiega tempo, provoca contesa o deadlock.
+      3. **Panic path:** `.unwrap()` su `lock()` e `+= 1` non controllato violano la regola panic-free (e un mutex avvelenato non va trattato silenziosamente come sano).
+
+      ### Versione corretta (lock scoped, errori tipizzati, `Send`-safe)
+      ```rust
+      use std::collections::BTreeMap;
+      use std::future::Future;
+      use std::sync::Mutex;
+
+      /// Recoverable errors from [`CounterStore`].
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub enum StoreError {
+          /// Internal lock was poisoned by an earlier panic.
+          LockPoisoned,
+          /// Counter reached `u64::MAX` and cannot be incremented further.
+          Overflow,
+      }
+
+      /// Thread-safe counter store keeping lock scopes strictly synchronous.
+      #[derive(Default)]
+      pub struct CounterStore {
+          counts: Mutex<BTreeMap<String, u64>>,
+      }
+
+      impl CounterStore {
+          /// Creates an empty store.
+          #[must_use]
+          pub fn new() -> Self {
+              Self::default()
+          }
+
+          /// Increments the counter for `key`, releases the lock, and then awaits `notify`.
+          ///
+          /// # Errors
+          ///
+          /// Returns [`StoreError::LockPoisoned`] if the mutex is poisoned, or
+          /// [`StoreError::Overflow`] if the counter would exceed `u64::MAX`.
+          pub async fn increment_and_notify<F, Fut>(
+              &self,
+              key: &str,
+              notify: F,
+          ) -> Result<u64, StoreError>
+          where
+              F: FnOnce(u64) -> Fut,
+              Fut: Future<Output = ()>,
+          {
+              let val = {
+                  let mut guard = self.counts.lock().map_err(|_| StoreError::LockPoisoned)?;
+                  let current = guard.get(key).copied().unwrap_or(0);
+                  let next = current.checked_add(1).ok_or(StoreError::Overflow)?;
+                  guard.insert(key.to_owned(), next);
+                  next
+              };
+              // Lock is dropped before invoking or awaiting external code.
+              notify(val).await;
+              Ok(val)
+          }
+      }
+      ```
+
+rust_verify:
+  deps: 'tokio = { version = "=1.53.1", default-features = false, features = ["rt-multi-thread", "macros", "sync", "time"] }'
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lock_released_before_notify_await() {
+        let store = CounterStore::new();
+        let observed = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let obs2 = std::sync::Arc::clone(&observed);
+        let v = store
+            .increment_and_notify("req", move |n| async move {
+                tokio::task::yield_now().await;
+                obs2.store(n, std::sync::atomic::Ordering::SeqCst);
+            })
+            .await
+            .unwrap();
+        assert_eq!(v, 1);
+        assert_eq!(observed.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }

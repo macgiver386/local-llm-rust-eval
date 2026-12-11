@@ -1,0 +1,145 @@
+id: rust-operator-diagnostics-line
+category: 01_pattern_rust
+conventions:
+  - "§6 Operator diagnostics (structured stderr line, stable reason code, redaction)"
+  - "§7 Input, output and disclosure"
+title: "Formattazione sicura di una riga di diagnostica operatore su stderr"
+
+turns:
+  - user: |
+      Implementa un formattatore di diagnostica operatore (edition 2021, std only, `unsafe_code = forbid`,
+      `clippy -D clippy::all`) conforme alle convenzioni:
+      - `pub enum FailureClass { Validation, BoundExceeded, ResourceStall }` (`Debug, Clone, Copy, PartialEq, Eq`)
+      - `pub struct DiagnosticEvent<'a> { pub class: FailureClass, pub reason_code: &'a str, pub rel_path: Option<&'a str>, pub line: Option<usize>, pub observed: Option<u64>, pub limit: Option<u64> }`
+      - `pub fn format_diagnostic_line(ev: &DiagnosticEvent<'_>) -> String`
+      Regole:
+      1. Produce sempre UNA sola riga (nessun `\n`, `\r`, `\t` o byte di controllo: sostituire eventuali
+         caratteri di controllo/spazi nei campi stringa con `'_'` e troncare a 128 byte).
+      2. Se `rel_path` contiene `"://"` (es. URL con possibili credenziali) o inizia con `'/'` (path
+         assoluto) o contiene `".."`, sostituirlo con `"[redacted]"`.
+      3. Formato deterministico: `class=<c> reason=<r>` seguito opzionalmente da ` path=<p>`, ` line=<l>`,
+         ` observed=<o>`, ` limit=<m>`.
+      Consegna `src/lib.rs` in un solo blocco ```rust (senza test inline).
+    thinking: |
+      Convenzione §6 (Operator diagnostics):
+      - Una sola riga strutturata su stderr con classe chiusa, `reason_code` stabile, e contesto non sensibile.
+      - Mai file content, credenziali, token, URL o path assoluti fuori repo.
+      - Sanitizzazione sicura senza panic (usiamo `.chars()` / `.bytes()` senza slicing di byte che
+        potrebbe spaccare un codepoint UTF-8!).
+      - Per `sanitize_token(s)`: prendiamo solo caratteri ASCII grafici (`0x21..=0x7E`), mappando
+        tutto il resto a `'_'`, limitando a 128 caratteri (che essendo ASCII sono esattamente ≤ 128 byte).
+    assistant: |
+      ```rust
+      use std::fmt::Write;
+
+      const MAX_FIELD_LEN: usize = 128;
+
+      /// Closed set of operator-facing failure classes.
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub enum FailureClass {
+          Validation,
+          BoundExceeded,
+          ResourceStall,
+      }
+
+      impl FailureClass {
+          const fn as_str(self) -> &'static str {
+              match self {
+                  Self::Validation => "validation",
+                  Self::BoundExceeded => "bound-exceeded",
+                  Self::ResourceStall => "resource-stall",
+              }
+          }
+      }
+
+      /// Non-sensitive structured context for a single operator diagnostics line.
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub struct DiagnosticEvent<'a> {
+          pub class: FailureClass,
+          pub reason_code: &'a str,
+          pub rel_path: Option<&'a str>,
+          pub line: Option<usize>,
+          pub observed: Option<u64>,
+          pub limit: Option<u64>,
+      }
+
+      fn sanitize_field(raw: &str) -> String {
+          raw.chars()
+              .take(MAX_FIELD_LEN)
+              .map(|ch| {
+                  if ch.is_ascii_graphic() {
+                      ch
+                  } else {
+                      '_'
+                  }
+              })
+              .collect()
+      }
+
+      fn sanitize_rel_path(raw: &str) -> String {
+          if raw.contains("://") || raw.starts_with('/') || raw.contains("..") {
+              return "[redacted]".to_owned();
+          }
+          sanitize_field(raw)
+      }
+
+      /// Formats a single-line, redacted structured operator diagnostics record.
+      #[must_use]
+      pub fn format_diagnostic_line(ev: &DiagnosticEvent<'_>) -> String {
+          let mut out = String::new();
+          let _ = write!(
+              out,
+              "class={} reason={}",
+              ev.class.as_str(),
+              sanitize_field(ev.reason_code)
+          );
+          if let Some(path) = ev.rel_path {
+              let _ = write!(out, " path={}", sanitize_rel_path(path));
+          }
+          if let Some(line) = ev.line {
+              let _ = write!(out, " line={line}");
+          }
+          if let Some(observed) = ev.observed {
+              let _ = write!(out, " observed={observed}");
+          }
+          if let Some(limit) = ev.limit {
+              let _ = write!(out, " limit={limit}");
+          }
+          out
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[test]
+    fn formats_structured_line_and_redacts_urls_and_newlines() {
+        let ev = DiagnosticEvent {
+            class: FailureClass::BoundExceeded,
+            reason_code: "bound-exceeded:edges",
+            rel_path: Some("src/graph.rs"),
+            line: Some(42),
+            observed: Some(5001),
+            limit: Some(5000),
+        };
+        assert_eq!(
+            format_diagnostic_line(&ev),
+            "class=bound-exceeded reason=bound-exceeded:edges path=src/graph.rs line=42 observed=5001 limit=5000"
+        );
+
+        let hostile = DiagnosticEvent {
+            class: FailureClass::Validation,
+            reason_code: "bad\nline",
+            rel_path: Some("https://user:secret@host/repo"),
+            line: None,
+            observed: None,
+            limit: None,
+        };
+        let s = format_diagnostic_line(&hostile);
+        assert!(!s.contains('\n'));
+        assert!(!s.contains("secret"));
+        assert!(s.contains("path=[redacted]"));
+    }

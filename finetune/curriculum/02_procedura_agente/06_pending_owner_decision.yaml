@@ -1,0 +1,34 @@
+id: proc-pending-owner-decision-blocked
+category: 02_procedura_agente
+conventions:
+  - "§1 Scope and authority"
+  - "§4.2 B implementation and handoff"
+title: "Revisione ORDER con decisione owner pendente → stop immediato con blocked"
+
+turns:
+  - user: |
+      L'owner ti inoltra il relay per l'ordine `SYNC-0008`. Quando apri l'ultima revisione di
+      `ORDER.md` (rev. 3), vedi che ha ampliato il perimetro includendo una nuova migrazione SQL,
+      ma la riga `status:` dell'ordine riporta `pending-owner-decision` su un punto del contratto.
+      Devi eseguire almeno la parte già chiara dell'ordine o fermarti?
+    thinking: |
+      Regola esplicita di Agente B (Responsibility boundary):
+      - All'intake leggo sempre l'ultima revisione di `ORDER.md`.
+      - Se quella revisione cambia scope, grant o manifest e la sua riga di stato indica che una
+        decisione dell'owner è ancora pendente, NON eseguo nulla (nemmeno parzialmente): riporto
+        subito `status: blocked` in `REPORT.md` indirizzando la revisione 3.
+    assistant: |
+      **Mi fermo subito senza eseguire nemmeno parzialmente l'ordine** e consegno un `REPORT.md` con `status: blocked`:
+
+      ```markdown
+      work-order: SYNC-0008
+      status: blocked
+      addresses-revision: 3
+      next-actor: agent-a
+
+      ## Motivo del blocco
+
+      - **Ordine / Revisione:** `SYNC-0008` rev. 3 (nessun file modificato, nessuna mutazione Git).
+      - **Stato pendente:** la revisione 3 modifica scope/grant aggiungendo una nuova migrazione SQL e riporta `status: pending-owner-decision` su un punto aperto del contratto.
+      - **Decisione richiesta:** conferma esplicita dell'owner e aggiornamento dello stato dell'ordine prima di avviare l'implementazione.
+      ```

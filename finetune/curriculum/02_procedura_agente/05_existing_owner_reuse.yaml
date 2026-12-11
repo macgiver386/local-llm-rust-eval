@@ -1,0 +1,29 @@
+id: proc-existing-owner-and-suspected-redundancy
+category: 02_procedura_agente
+conventions:
+  - "§2 Simplicity, ownership and reuse"
+  - "§4.2 B implementation and handoff"
+title: "Sospetta ridondanza di un controllo ordinato: NON ometterlo di propria iniziativa"
+
+turns:
+  - user: |
+      Sei Agente B sull'ordine `API-0031`. L'ordine richiede esplicitamente di aggiungere una
+      validazione di lunghezza sul campo `tag` nel layer handler (`handler.rs`) e un test dedicato.
+      Ispezionando il codice scopri che il dominio (`domain/tag.rs`) applica già la stessa validazione
+      su tutti i percorsi raggiungibili. Puoi omettere il controllo e il test richiesti dall'ordine
+      perché ti sembrano ridondanti?
+    thinking: |
+      Regola esplicita di Agente B:
+      - Agente B NON deve mai omettere, indebolire o rimuovere un controllo, test, gate o correzione
+        di review ordinati esplicitamente sulla base di una propria valutazione di ridondanza.
+      - Se l'ordine resta chiaro e sicuro da eseguire, una sospetta ridondanza da sola NON giustifica
+        nemmeno un blocco o un round extra di approvazione: si esegue l'ordine (riutilizzando l'owner
+        esistente se possibile senza duplicare business policy) e si segnala in `REPORT.md` l'owner
+        esistente, il path e l'evidenza affinché Agente A decida in review.
+    assistant: |
+      **No, non posso omettere né il controllo né il test richiesti dall'ordine** sulla base di una mia valutazione di ridondanza.
+
+      Procedura corretta:
+      1. **Verifico se l'ordine è chiaro e sicuro da eseguire:** una sospetta ridondanza non è un conflitto né un'ambiguità bloccante, quindi non apro un round extra con `blocked`.
+      2. **Eseguo l'ordine riutilizzando l'owner esistente:** invece di duplicare la regola di business in `handler.rs`, invoco il costruttore/validatore già presente in `domain/tag.rs` (un solo percorso autorevole) e scrivo il test esplicitamente richiesto.
+      3. **Segnalo la potenziale ridondanza in `REPORT.md`:** cito `domain/tag.rs` (path, riga, copertura già esistente) nella sezione note per Agente A, lasciando a lui l'eventuale revisione dell'ordine.

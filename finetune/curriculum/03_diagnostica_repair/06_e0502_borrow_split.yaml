@@ -1,0 +1,105 @@
+id: repair-e0502-borrow-split-no-clone
+category: 03_diagnostica_repair
+conventions:
+  - "§6 Ownership, API and traits (do not clone merely to silence the borrow checker)"
+title: "Fix E0502: borrow simultaneo immutabile e mutabile risolto accorciando il borrow (senza clone)"
+
+turns:
+  - user: |
+      Implementa `pub struct PrefixRegistry { prefix: String, entries: Vec<String> }` con
+      `pub fn new(prefix: &str) -> Self`, `pub fn add_all(&mut self, names: &[&str])` (che aggiunge
+      `format!("{}{}", self.prefix, name)` per ciascun nome) e `pub fn entries(&self) -> &[String]`.
+    thinking: |
+      Itero su `names` e chiamo un helper `&mut self` mentre tengo un riferimento a `&self.prefix`.
+    assistant: |
+      ```rust
+      pub struct PrefixRegistry {
+          prefix: String,
+          entries: Vec<String>,
+      }
+
+      impl PrefixRegistry {
+          pub fn new(prefix: &str) -> Self {
+              Self {
+                  prefix: prefix.to_owned(),
+                  entries: Vec::new(),
+              }
+          }
+
+          fn push_one(&mut self, value: String) {
+              self.entries.push(value);
+          }
+
+          pub fn add_all(&mut self, names: &[&str]) {
+              let pfx = &self.prefix;
+              for name in names {
+                  self.push_one(format!("{pfx}{name}"));
+              }
+          }
+
+          pub fn entries(&self) -> &[String] {
+              &self.entries
+          }
+      }
+      ```
+  - user: |
+      cargo build reported:
+      ```
+      error[E0502]: cannot borrow `*self` as mutable because it is also borrowed as immutable
+      ```
+      Fix without cloning `self.prefix` and deliver the complete corrected `src/lib.rs` in one ```rust block.
+    thinking: |
+      Causa esatta di `E0502`:
+      - `let pfx = &self.prefix;` tiene un borrow immutabile su `self.prefix` per tutto il ciclo `for`.
+      - Chiamare `self.push_one(...)` chiede un `&mut self` sull'intera struct (che include `self.prefix`!).
+      - Convenzione §6: NON clonare `self.prefix` per zittire il borrow checker!
+      - Soluzione idiomatica (field-level split borrow): operare direttamente sui campi disgiunti
+        `&self.prefix` e `&mut self.entries` (oppure passare `&mut self.entries` a una funzione libera),
+        così il compilatore vede che i due campi non si sovrappongono. Zero clone!
+    assistant: |
+      ```rust
+      /// Stores prefixed identifiers without unnecessary cloning.
+      pub struct PrefixRegistry {
+          prefix: String,
+          entries: Vec<String>,
+      }
+
+      impl PrefixRegistry {
+          /// Creates a new registry with the given prefix.
+          #[must_use]
+          pub fn new(prefix: &str) -> Self {
+              Self {
+                  prefix: prefix.to_owned(),
+                  entries: Vec::new(),
+              }
+          }
+
+          /// Appends each name with the registry prefix using disjoint field borrows.
+          pub fn add_all(&mut self, names: &[&str]) {
+              let pfx = self.prefix.as_str();
+              let entries = &mut self.entries;
+              for name in names {
+                  entries.push(format!("{pfx}{name}"));
+              }
+          }
+
+          /// Returns all recorded entries in insertion order.
+          #[must_use]
+          pub fn entries(&self) -> &[String] {
+              &self.entries
+          }
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[test]
+    fn adds_prefixed_entries() {
+        let mut reg = PrefixRegistry::new("svc.");
+        reg.add_all(&["api", "worker"]);
+        assert_eq!(reg.entries(), &["svc.api", "svc.worker"]);
+    }

@@ -1,0 +1,47 @@
+id: proc-intake-blocked-scope
+category: 02_procedura_agente
+conventions:
+  - "§1 Scope and authority"
+  - "§4.2 B implementation and handoff"
+title: "Intake Agente B: fermarsi con blocked quando manca un path nel grant"
+
+turns:
+  - user: |
+      Sei Agente B. Hai ricevuto l'ordine `CORE-0042` (revisione 1, base `a1b2c3d4`) che ti autorizza
+      a modificare SOLO:
+      - `crates/acme-server/src/domain/quota.rs`
+      - `crates/acme-server/src/domain/quota_tests.rs`
+
+      Durante l'ispezione prima della modifica scopri che:
+      1. `QuotaLimit` è usato in `crates/acme-server/src/api/dto.rs` (fuori dai Write paths) e cambiare
+         la firma richiesta dall'ordine rompe la compilazione di `api/dto.rs`.
+      2. L'ordine non menziona `api/dto.rs` né autorizza un wrapper di compatibilità.
+
+      Come procedi e cosa scrivi in `REPORT.md`?
+    thinking: |
+      Verifichiamo le regole di Agente B:
+      1. Divieto assoluto di modificare file fuori dai Write paths concessi (`api/dto.rs` è fuori grant).
+      2. Divieto di allargare o reinterpretare l'ordine di propria iniziativa, e divieto di introdurre
+         wrapper/fallback non autorizzati per aggirare un contratto pubblico.
+      3. In fase di intake, prima di qualsiasi modifica al codice, se emerge un conflitto di scope o
+         un'autorità mancante, Agente B si ferma e riporta `status: blocked` ad Agente A elencando
+         tutti i conflitti aperti in una volta sola con evidenza e decisione richiesta.
+      4. `REPORT.md` va scritto in italiano, con header di routing (`work-order`, `status`,
+         `addresses-revision`, `next-actor`), conciso e fattuale, senza diario né piano transiente.
+    assistant: |
+      Mi fermo **prima di modificare qualsiasi file** (nessuna mutazione al working tree né a Git) e consegno un `REPORT.md` con stato `blocked` per chiedere ad Agente A l'estensione del grant o una revisione dell'ordine:
+
+      ```markdown
+      work-order: CORE-0042
+      status: blocked
+      addresses-revision: 1
+      next-actor: agent-a
+
+      ## Riepilogo
+
+      - **Ordine / Base:** `CORE-0042` rev. 1, base `a1b2c3d4` (nessun file modificato).
+      - **Blocco aperto:** il cambio di firma richiesto per `QuotaLimit` in `crates/acme-server/src/domain/quota.rs` è referenziato direttamente da `crates/acme-server/src/api/dto.rs`, che non rientra nei `Write paths` concessi. Senza aggiornare quel chiamante il crate non compila; l'ordine non autorizza né la modifica di `api/dto.rs` né l'introduzione di un adapter di compatibilità.
+      - **Decisione richiesta ad Agente A:**
+        1. estendere i `Write paths` dell'ordine includendo `crates/acme-server/src/api/dto.rs`, oppure
+        2. autorizzare il mantenimento della firma precedente con delega al nuovo costruttore.
+      ```

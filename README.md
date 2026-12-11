@@ -4,8 +4,8 @@ I wanted to know which open-weight models I can actually rely on, running on old
 writing small but strict Rust components: parsers that must never panic on hostile input, path
 confinement, rate limiting, bounded thread pools, cancellation-safe async executors.
 
-Seven local models went through the same six tasks with a 64k-token budget. A cloud model (GLM-5.4)
-went through them too, as a reference point. Every answer is compiled, linted with
+Eleven local model configurations (nine base models, one low-effort variant and one fine-tune) went
+through the same six tasks with a 64k-token budget. A cloud model (GLM-5.4) went through them too, as a reference point. Every answer is compiled, linted with
 `clippy -D clippy::all` and graded by hidden tests the model never sees.
 
 **TL;DR**
@@ -15,9 +15,16 @@ went through them too, as a reference point. Every answer is compiled, linted wi
 - **Qwen4-35B-A3B and Ornith-1.5-122B solved 5/6.** Qwen4 was fast and Ornith was very slow: about
   10 t/s, with most experts running from system RAM. With low reasoning effort Qwen4 finished the
   same five tasks in under half the time.
-- **One test sank almost everyone.** All 6 models that failed the tokio executor task (t5) failed the
-  same hidden test, and for four of them it was the only failure: a cancelled caller must keep its
+- **One test sank almost everyone.** Of the models whose t5 solution compiled and ran, all but GLM-5.4
+  and Inkling failed the same hidden test, and for five of them (Ornith, Qwen4, Qwen4 Rust-FT,
+  Qwen3.8, Raon) it was the only failure: a cancelled caller must keep its
   permits until its blocking work really ends. "Cancellation is not rollback" is still hard.
+- **Fine-tuning Qwen4 on a small verified Rust curriculum** made it the fastest 5/6 (38 min), but the
+  gain on t5 seen when sampling the bf16 model (9/9 after a Tokio RL stage) did not survive the merge
+  into the Q4 GGUF (8/9). Details, holdout results and the anonymised curriculum are in
+  [`finetune/`](finetune/README.md).
+- **Three more models did not make it.** Qwen3-Coder-30B (no reasoning mode), GLM-4.7-Flash and
+  Nanbeige4.3-33B solved 0, 1 and 1 of 6 tasks.
 - **Speculative decoding mostly helps.** MTP heads gave +23% (Qwen4) and +33% (Qwen3.8). The DSpark
   drafter gave +11% on Inkling. The other drafters were a mixed bag: n-gram copy drafting helps only
   when editing existing code, and a generic DFlash2 drafter made Raon 38% slower.
@@ -51,9 +58,13 @@ latency-critical. For MoE models this beat a plain layer split by a wide margin.
 | Inkling-2-Mini | Q8_0 | 26.4B MoE, 3.4B active, looped layers | sampling temp 1.0 / top-p 1.0 / top-k 0 |
 | Ornith-1.5-122B-A10B | UD-Q4_K_XL | 122B MoE, 10B active | experts 0–30 in system RAM; official chat template |
 | Qwen4-35B-A3B | UD-Q4_K_XL | 35B MoE, 3B active + MTP head | run at default and at *low* reasoning effort |
+| Qwen4-35B-A3B (Rust-FT) | UD-Q4_K_XL (merged LoRA) | 35B MoE, 3B active + MTP head | curriculum SFT + Tokio RL (Tinker), LoRA merged into UD-Q4_K_XL; see [`finetune/`](finetune/README.md) |
 | Qwen3.8-27B | UD-Q4_K_XL | 27B dense + MTP head | reasoning effort *high* (the default *xhigh* is too slow, see below) |
 | Raon-1-mini | Q8_0 | MoE | needs the vendor's llama.cpp fork; flash attention off |
 | Qwen3.6-35B-A3B | UD-Q4_K_XL | 35B MoE, 3B active | previous-generation baseline |
+| Qwen3-Coder-30B-A3B-Instruct | UD-Q4_K_XL | 30B MoE, 3B active | non-reasoning coder model; temp 0.6 |
+| GLM-4.7-Flash | UD-Q4_K_XL | 30B MoE, reasoning | temp 0.6, 200k context |
+| Nanbeige4.3-33B | Q4_K_M | 33B dense, reasoning | layer split across both GPUs, about 6 t/s |
 
 ## The tasks
 
@@ -95,7 +106,7 @@ generated 1500 tokens, its average decode speed is checked every 250 tokens. If 
 `MIN_TPS` (default 25 t/s), the request is cancelled and that task and all the model's remaining tasks
 are recorded as `"unusable": true`, meaning unusable on this hardware. A model that reasons for 60k
 tokens at 6–10 t/s ties up the GPUs for hours per round, and the gate catches it within minutes.
-The results below were produced without the gate. With it, Ornith-1.5-122B (about 10 t/s) and
+The results below were produced without the gate, except Nanbeige4.3-33B, which the gate stopped. With it, Ornith-1.5-122B (about 10 t/s) and
 Qwen3.8-27B (18–21 t/s) would have been cut; Inkling-2-Mini (26–28 t/s) passes just above the threshold. Set `MIN_TPS=0` to disable it. Cloud models are never
 gated.
 
@@ -113,18 +124,22 @@ neutral wording. Nothing else was changed.
 ## Results
 
 Minutes of wall-clock time per task, summed over all rounds. ❌ shows hidden tests passed / total, or
-`build error` if the final file did not compile.
+`build error` if the final file did not compile, `test build error` if the file compiled but the hidden tests did not (for example the model declared its own `hidden_tests` module), and `unusable` if the speed gate stopped the model.
 
 | Model | t1 | t2 | t3 | t4 | t4r | t5 | Passed | Total time |
 |---|---|---|---|---|---|---|---|---|
 | GLM-5.4 (cloud, z.ai) | ✅ 7.7 | ✅ 2.7 | ✅ 4.0 | ✅ 7.8 | ✅ 7.2 | ✅ 12.9 | **6/6** | 42 min |
 | Inkling-2-Mini Q8_0 | ✅ 9.9 | ✅ 4.1 | ✅ 13.8 | ✅ 13.2 | ✅ 9.1 | ✅ 18.9 | **6/6** | 69 min |
+| Qwen4-35B-A3B UD-Q4_K_XL (Rust-FT + MTP) | ✅ 2.2 | ✅ 1.2 | ✅ 9.6 | ✅ 7.8 | ✅ 3.6 | ❌ 8/9 | **5/6** | 38 min |
 | Ornith-1.5-122B-A10B UD-Q4_K_XL | ✅ 32.7 | ✅ 31.9 | ✅ 39.0 | ✅ 79.8 | ✅ 98.0 | ❌ 8/9 | **5/6** | 334 min |
 | Qwen4-35B-A3B UD-Q4_K_XL (default effort) | ✅ 16.4 | ✅ 16.6 | ✅ 17.8 | ✅ 15.6 | ✅ 8.6 | ❌ 8/9 | **5/6** | 93 min |
 | Qwen4-35B-A3B UD-Q4_K_XL (low effort + MTP) | ✅ 5.4 | ✅ 0.6 | ✅ 2.1 | ✅ 7.2 | ✅ 21.0 | ❌ 2/9 | **5/6** | 44 min |
 | Qwen3.8-27B UD-Q4_K_XL (high effort) | ✅ 18.9 | ✅ 9.9 | ✅ 19.1 | ✅ 51.9 | ❌ build error | ❌ 8/9 | **4/6** | 210 min |
 | Raon-1-mini Q8_0 | ✅ 8.2 | ✅ 1.4 | ✅ 11.8 | ❌ 2/7 | ❌ 10/11 | ❌ 8/9 | **3/6** | 66 min |
 | Qwen3.6-35B-A3B UD-Q4_K_XL | ✅ 4.8 | ✅ 9.4 | ✅ 3.5 | ❌ build error | ❌ build error | ❌ 7/9 | **3/6** | 97 min |
+| GLM-4.7-Flash UD-Q4_K_XL | ❌ test build error | ✅ 1.5 | ❌ build error | ❌ build error | ❌ build error | ❌ build error | **1/6** | 67 min |
+| Nanbeige4.3-33B Q4_K_M | ❌ build error | ✅ 158.2 | ❌ unusable | ❌ unusable | ❌ unusable | ❌ unusable | **1/6** | 673 min |
+| Qwen3-Coder-30B-A3B-Instruct UD-Q4_K_XL | ❌ 19/21 | ❌ test build error | ❌ test build error | ❌ build error | ❌ test build error | ❌ build error | **0/6** | 5 min |
 
 Per-task details (rounds, generated tokens, t/s, panic-path count) are in
 [`results/summary.csv`](results/summary.csv). Every record, including transport errors and reruns, is
@@ -147,6 +162,12 @@ delivered is in [`results/solutions/`](results/solutions).
   `spawn_blocking` work is still running, the semaphore permits must stay held until that work
   finishes. Most models released them on drop. Qwen4 at low effort did worse: its executor got the
   basic admission logic wrong and passed only 2/9.
+- **The three newest additions were not competitive.** Qwen3-Coder-30B (non-reasoning) answers in
+  about 20 s but never produced a solution that compiled together with the hidden tests, passing 0/6:
+  t1 got 19/21, and three of its files declared their own `hidden_tests` module. GLM-4.7-Flash passed
+  only t2 and failed to compile t3 to t5 (t3's first round ran out of the 64k budget). Nanbeige4.3-33B,
+  a dense model at about 6 t/s, spent the whole 64k budget on t1 in all three rounds without finishing
+  an answer, passed t2 after 158 minutes, and the speed gate then marked the remaining tasks unusable.
 - **Lower reasoning effort was a good trade for Qwen4.** The low-effort run passed the same five tasks
   in 44 minutes instead of 93, and its t5 was much worse. Qwen3.8 at its default *xhigh* effort was
   not usable at this size: one repair round alone took more than 8000 s.
@@ -229,6 +250,7 @@ For the cloud reference, use the model name `zai:glm-5.4` and export `ZAI_API_KE
 harness/   run.py, system_prompt.md (public stand-in), tasks/*.txt, tests/*.rs (hidden tests)
 presets/   llama.cpp router presets, Raon command line
 bench/     speed benchmarks used for the speculative-decoding numbers
+finetune/  curriculum cards, compiled datasets, training scripts and holdout results (see its README)
 results/   summary.csv/.md, raw JSONL, final solutions per model, summarize.py, extract_solutions.py
 charts/    make_charts.py and the rendered SVGs (light + dark)
 ```

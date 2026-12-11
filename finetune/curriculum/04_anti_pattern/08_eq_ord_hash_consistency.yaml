@@ -1,0 +1,90 @@
+id: antipattern-eq-ord-hash-inconsistency
+category: 04_anti_pattern
+conventions:
+  - "§6 Ownership, API and traits (`Eq`, `Ord`, `Hash` MUST observe compatible fields and semantics)"
+title: "Anti-pattern: `Eq`/`Ord`/`Hash` incoerenti (risolto normalizzando al costruttore)"
+
+turns:
+  - user: |
+      Perché implementare `PartialEq` case-insensitive su `struct HostId(String)` lasciando
+      `#[derive(Hash, Ord)]` è un bug grave? Implementa `CanonicalHost` (`std` only,
+      `unsafe_code = forbid`, `clippy -D clippy::all`) che normalizza ASCII in minuscolo al
+      costruttore, rifiuta stringhe vuote/lunghe >63 byte o con caratteri fuori `[A-Za-z0-9-]`,
+      e deriva `Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash` in modo 100% coerente.
+      Consegna `src/lib.rs` in un solo blocco ```rust (senza test inline).
+    thinking: |
+      Convenzione §6: `Eq`, `Ord`, `PartialOrd` e `Hash` devono sempre osservare campi e semantica
+      compatibili (`a == b` DEVE implicare `hash(a) == hash(b)` e `a.cmp(b) == Ordering::Equal`).
+      1. Se `PartialEq` è case-insensitive ma `Hash` usa i byte raw, inserire `"API"` e cercare `"api"`
+         in una `HashMap`/`HashSet` produce bucket diversi (bug silenzioso!).
+      2. La soluzione più pulita e a prova di errore è normalizzare in forma canonica (`to_ascii_lowercase()`)
+         una sola volta in `CanonicalHost::parse(raw: &str)` e poi usare i `#[derive(...)]` standard!
+    assistant: |
+      ### Perché è un bug grave
+      In Rust è un contratto fondamentale che `a == b` implichi `hash(a) == hash(b)` e `a.cmp(b) == Equal`. Violandolo, `HashMap`, `HashSet` e `BTreeMap` si comportano in modo erratico (chiavi "uguali" non trovate o duplicate).
+
+      ### Soluzione: normalizzazione canonica al costruttore
+      ```rust
+      const MAX_HOST_LEN: usize = 63;
+
+      /// Errors returned by [`CanonicalHost::parse`].
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub enum HostError {
+          Empty,
+          TooLong,
+          InvalidCharacter,
+      }
+
+      /// ASCII-lowercased, validated host label with mutually consistent `Eq`, `Ord`, and `Hash`.
+      #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+      pub struct CanonicalHost(String);
+
+      impl CanonicalHost {
+          /// Validates and normalizes `raw` to canonical lowercase ASCII.
+          ///
+          /// # Errors
+          ///
+          /// Returns [`HostError`] if empty, longer than 63 bytes, or containing bytes outside
+          /// `[A-Za-z0-9-]`.
+          pub fn parse(raw: &str) -> Result<Self, HostError> {
+              if raw.is_empty() {
+                  return Err(HostError::Empty);
+              }
+              if raw.len() > MAX_HOST_LEN {
+                  return Err(HostError::TooLong);
+              }
+              if !raw
+                  .bytes()
+                  .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+              {
+                  return Err(HostError::InvalidCharacter);
+              }
+              Ok(Self(raw.to_ascii_lowercase()))
+          }
+
+          /// Returns the canonical lowercase string slice.
+          #[must_use]
+          pub fn as_str(&self) -> &str {
+              &self.0
+          }
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn eq_ord_hash_are_consistent() {
+        let a = CanonicalHost::parse("Api-Node-1").unwrap();
+        let b = CanonicalHost::parse("api-node-1").unwrap();
+        assert_eq!(a, b);
+        let mut set = HashSet::new();
+        set.insert(a);
+        assert!(set.contains(&b));
+        assert_eq!(b.as_str(), "api-node-1");
+        assert_eq!(CanonicalHost::parse("bad_host"), Err(HostError::InvalidCharacter));
+    }

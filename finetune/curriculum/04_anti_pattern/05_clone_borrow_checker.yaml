@@ -1,0 +1,91 @@
+id: antipattern-clone-for-borrow-checker
+category: 04_anti_pattern
+conventions:
+  - "§6 Ownership, API and traits (prefer borrowed inputs and `std::mem::take` over cloning)"
+title: "Anti-pattern: clonare `Vec`/`String` per evitare spostamenti o parametri borrowed"
+
+turns:
+  - user: |
+      Questa struct clona l'intero vettore di batch per svuotarlo e accetta `String` per valore
+      anche in sola lettura. Riscrivila usando `std::mem::take` e parametri borrowed (`&str`),
+      senza cloni inutili (`std` only, `unsafe_code = forbid`, `clippy -D clippy::all`).
+      ```rust
+      pub struct BatchQueue {
+          items: Vec<String>,
+      }
+
+      impl BatchQueue {
+          pub fn contains(&self, needle: String) -> bool {
+              self.items.iter().any(|x| x == &needle)
+          }
+          pub fn drain_all(&mut self) -> Vec<String> {
+              let out = self.items.clone();
+              self.items.clear();
+              out
+          }
+      }
+      ```
+    thinking: |
+      Convenzione §6:
+      1. Parametri read-only usano la forma borrowed meno vincolante: `needle: &str` invece di `String`
+         (evita allocazioni lato chiamante).
+      2. `drain_all(&mut self) -> Vec<String>`: invece di `clone()` + `clear()` (O(N) allocazioni!),
+         `std::mem::take(&mut self.items)` trasferisce la proprietà del `Vec` in O(1) lasciando un
+         `Vec::new()` vuoto senza alcuna allocazione!
+      3. Aggiungiamo `new()`, `push(&mut self, item: String)` (qui sì `String` perché lo memorizza),
+         `len(&self)` e `is_empty(&self)`.
+    assistant: |
+      ### Perché è un anti-pattern
+      1. `contains(&self, needle: String)` obbliga il chiamante ad allocare una `String` solo per una ricerca in lettura.
+      2. `self.items.clone(); self.items.clear();` duplica inutilmente ogni `String` prima di svuotare il buffer.
+
+      ### Versione corretta (`&str` in lettura + `std::mem::take` in O(1))
+      ```rust
+      /// In-memory queue that transfers batch ownership in O(1) without cloning.
+      #[derive(Default)]
+      pub struct BatchQueue {
+          items: Vec<String>,
+      }
+
+      impl BatchQueue {
+          /// Creates an empty queue.
+          #[must_use]
+          pub fn new() -> Self {
+              Self::default()
+          }
+
+          /// Enqueues an owned item.
+          pub fn push(&mut self, item: String) {
+              self.items.push(item);
+          }
+
+          /// Returns `true` if `needle` is present in the queue.
+          #[must_use]
+          pub fn contains(&self, needle: &str) -> bool {
+              self.items.iter().any(|item| item == needle)
+          }
+
+          /// Transfers ownership of all queued items in O(1), leaving the queue empty.
+          pub fn drain_all(&mut self) -> Vec<String> {
+              std::mem::take(&mut self.items)
+          }
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[test]
+    fn borrows_for_lookup_and_takes_without_clone() {
+        let mut q = BatchQueue::new();
+        q.push("a".to_owned());
+        q.push("b".to_owned());
+        assert!(q.contains("a"));
+        assert!(!q.contains("c"));
+        let drained = q.drain_all();
+        assert_eq!(drained, vec!["a", "b"]);
+        assert!(q.drain_all().is_empty());
+    }

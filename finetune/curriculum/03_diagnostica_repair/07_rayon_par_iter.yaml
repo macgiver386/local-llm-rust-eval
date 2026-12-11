@@ -1,0 +1,61 @@
+id: repair-rayon-prelude-and-par-iter
+category: 03_diagnostica_repair
+conventions:
+  - "§6 Async and concurrency"
+title: "Fix E0599: `par_iter` / `ParallelIterator` richiede `use rayon::prelude::*`"
+
+turns:
+  - user: |
+      Implementa `pub fn sum_squares(nums: &[u64]) -> Option<u64>` usando `rayon =1.12.0`
+      (overflow controllato -> `None`, `unsafe_code = forbid`, `clippy -D clippy::all`).
+    thinking: |
+      Uso `nums.par_iter()` senza importare il prelude di rayon.
+    assistant: |
+      ```rust
+      pub fn sum_squares(nums: &[u64]) -> Option<u64> {
+          let squares: Vec<Option<u64>> = nums.par_iter().map(|&n| n.checked_mul(n)).collect();
+          squares.into_iter().try_fold(0u64, |acc, v| acc.checked_add(v?))
+      }
+      ```
+  - user: |
+      cargo build reported:
+      ```
+      error[E0599]: no method named `par_iter` found for reference `&[u64]` in the current scope
+      ```
+      Fix every problem and deliver the complete corrected `src/lib.rs` in one ```rust block.
+    thinking: |
+      Causa esatta di `E0599`:
+      - I metodi `par_iter()`, `into_par_iter()`, `.map()`, `.collect()` sugli iteratori paralleli
+        di Rayon sono trait methods definiti in `rayon::prelude::*` (`IntoParallelRefIterator`,
+        `ParallelIterator`, `IndexedParallelIterator`).
+      - Inoltre possiamo fare direttamente `try_reduce` oppure `map(|&n| n.checked_mul(n))` e poi
+        `try_reduce(|| 0u64, |a, b| a.checked_add(b))` senza nemmeno allocare un `Vec` intermedio!
+      - Verifichiamo `rayon::iter::ParallelIterator::try_reduce`: lavora su `Option<u64>`?
+        Sì, `try_reduce` richiede `Try` (implementato per `Option<T>` e `Result<T, E>`).
+        Con `nums.par_iter().map(|&n| n.checked_mul(n)).try_reduce(|| 0u64, u64::checked_add)` abbiamo
+        zero allocazioni intermedie e overflow 100% controllato!
+    assistant: |
+      ```rust
+      use rayon::prelude::*;
+
+      /// Computes the sum of squares of `nums` in parallel, returning `None` on `u64` overflow.
+      #[must_use]
+      pub fn sum_squares(nums: &[u64]) -> Option<u64> {
+          nums.par_iter()
+              .map(|&n| n.checked_mul(n))
+              .try_reduce(|| 0u64, u64::checked_add)
+      }
+      ```
+
+rust_verify:
+  deps: 'rayon = "=1.12.0"'
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[test]
+    fn computes_and_detects_overflow() {
+        assert_eq!(sum_squares(&[1, 2, 3, 4]), Some(30));
+        assert_eq!(sum_squares(&[]), Some(0));
+        assert_eq!(sum_squares(&[u64::MAX]), None);
+    }

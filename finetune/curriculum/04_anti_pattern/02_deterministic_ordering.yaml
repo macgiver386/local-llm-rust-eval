@@ -1,0 +1,76 @@
+id: antipattern-deterministic-ordering
+category: 04_anti_pattern
+conventions:
+  - "§6 Async and concurrency (deterministic externally observed ordering)"
+  - "§6 Safety, types and errors"
+title: "Anti-pattern: iterazione non deterministica di `HashMap` nell'output osservabile"
+
+turns:
+  - user: |
+      Perché usare `HashMap` per serializzare un digest canonico o una lista di chiavi nell'output
+      osservabile è un bug? Mostra la correzione idiomatica in Rust (`std` only, `unsafe_code = forbid`,
+      `clippy -D clippy::all`) con `pub fn render_canonical_pairs(pairs: &[(&str, &str)]) -> Result<String, RenderError>`.
+      Regole: rifiuta chiavi duplicate (`RenderError::DuplicateKey`) e restituisce linee `key=value\n`
+      in ordine lessicografico deterministico di chiave.
+    thinking: |
+      1. `std::collections::HashMap` usa `RandomState` per protezione HashDoS: l'ordine di iterazione
+         cambia a ogni esecuzione del processo! Se l'output viene hashato (digest), confrontato in test,
+         o incluso nell'evidenza, il comportamento diventa non-deterministico.
+      2. Usare `BTreeMap<&str, &str>` garantisce ordine deterministico lessicografico O(n log n) senza
+         allocare chiavi duplicate: `map.insert(k, v).is_some()` rileva immediatamente duplicati e
+         restituisce `Err(RenderError::DuplicateKey)`.
+      3. Usiamo `std::fmt::Write` (o `String::push_str`) per costruire l'output senza panic path.
+    assistant: |
+      ### Perché `HashMap` è un anti-pattern nell'output osservabile
+      `HashMap` randomizza il seed di hashing a ogni avvio (`RandomState`), quindi iterarci sopra produce un ordine arbitrario che rompe digest, golden test ed evidenze riproducibili.
+
+      ### Soluzione deterministica con `BTreeMap`
+      ```rust
+      use std::collections::BTreeMap;
+
+      /// Errors returned by [`render_canonical_pairs`].
+      #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+      pub enum RenderError {
+          /// The same key appeared more than once in the input slice.
+          DuplicateKey,
+      }
+
+      /// Renders `(key, value)` pairs as `key=value\n` lines in deterministic lexicographic key order.
+      ///
+      /// # Errors
+      ///
+      /// Returns [`RenderError::DuplicateKey`] if any key appears more than once.
+      pub fn render_canonical_pairs(pairs: &[(&str, &str)]) -> Result<String, RenderError> {
+          let mut ordered: BTreeMap<&str, &str> = BTreeMap::new();
+          for &(key, value) in pairs {
+              if ordered.insert(key, value).is_some() {
+                  return Err(RenderError::DuplicateKey);
+              }
+          }
+
+          let mut out = String::new();
+          for (key, value) in ordered {
+              out.push_str(key);
+              out.push('=');
+              out.push_str(value);
+              out.push('\n');
+          }
+          Ok(out)
+      }
+      ```
+
+rust_verify:
+  deps: ""
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[test]
+    fn deterministic_order_and_duplicate_rejection() {
+        let rendered = render_canonical_pairs(&[("z", "1"), ("a", "2"), ("m", "3")]).unwrap();
+        assert_eq!(rendered, "a=2\nm=3\nz=1\n");
+        assert_eq!(
+            render_canonical_pairs(&[("a", "1"), ("a", "2")]),
+            Err(RenderError::DuplicateKey)
+        );
+    }

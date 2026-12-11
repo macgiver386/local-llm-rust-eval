@@ -1,0 +1,66 @@
+id: repair-tokio-future-not-send
+category: 03_diagnostica_repair
+conventions:
+  - "§6 Async and concurrency (never hold std::sync::MutexGuard across .await)"
+title: "Fix `future cannot be sent between threads safely` su `tokio::spawn`"
+
+turns:
+  - user: |
+      Implementa `pub async fn pop_and_delay(queue: std::sync::Arc<std::sync::Mutex<Vec<u32>>>) -> Option<u32>`
+      usando Tokio, in modo che il future risultante sia `Send` e spawnabile su `tokio::spawn`.
+    thinking: |
+      Prendo il lock, faccio `pop`, aspetto 1ms con `tokio::time::sleep` e ritorno il valore.
+    assistant: |
+      ```rust
+      use std::sync::{Arc, Mutex};
+      use std::time::Duration;
+
+      pub async fn pop_and_delay(queue: Arc<Mutex<Vec<u32>>>) -> Option<u32> {
+          let mut guard = queue.lock().ok()?;
+          let val = guard.pop();
+          tokio::time::sleep(Duration::from_millis(1)).await;
+          val
+      }
+      ```
+  - user: |
+      Calling `tokio::spawn(pop_and_delay(q))` fails to compile:
+      ```
+      error: future cannot be sent between threads safely
+      note: future is not `Send` as this value is used across an await (`std::sync::MutexGuard<'_, Vec<u32>>`)
+      ```
+      Fix every problem and deliver the complete corrected `src/lib.rs` in one ```rust block.
+    thinking: |
+      Causa esatta:
+      - `guard` (`std::sync::MutexGuard`) resta vivo fino alla fine della funzione, attraversando
+        `tokio::time::sleep(...).await`. Poiché `MutexGuard` è `!Send`, l'intero future diventa `!Send`!
+      - Soluzione: racchiudere l'acquisizione del lock e il `pop()` dentro un blocco `{ ... }` così
+        `guard` viene droppato PRIMA di `.await`. (Nota: `drop(guard)` esplicito o un blocco `{ ... }`
+        garantiscono che il compilatore veda il rilascio prima del punto di sospensione.)
+    assistant: |
+      ```rust
+      use std::sync::{Arc, Mutex};
+      use std::time::Duration;
+
+      /// Pops one item from `queue`, releases the lock before awaiting, then sleeps briefly.
+      pub async fn pop_and_delay(queue: Arc<Mutex<Vec<u32>>>) -> Option<u32> {
+          let val = {
+              let mut guard = queue.lock().ok()?;
+              guard.pop()
+          };
+          tokio::time::sleep(Duration::from_millis(1)).await;
+          val
+      }
+      ```
+
+rust_verify:
+  deps: 'tokio = { version = "=1.53.1", default-features = false, features = ["rt-multi-thread", "macros", "sync", "time"] }'
+  max_panic_paths: 0
+  tests: |
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn future_is_send_and_spawnable() {
+        let q = Arc::new(Mutex::new(vec![10, 20]));
+        let handle = tokio::spawn(pop_and_delay(Arc::clone(&q)));
+        assert_eq!(handle.await.unwrap(), Some(20));
+    }

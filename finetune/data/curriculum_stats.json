@@ -1,0 +1,13 @@
+{
+  "total_cards": 36,
+  "verified_rust_cards": 27,
+  "by_category": {
+    "01_pattern_rust": 9,
+    "02_procedura_agente": 9,
+    "03_diagnostica_repair": 9,
+    "04_anti_pattern": 9
+  },
+  "train_examples": 31,
+  "val_examples": 5,
+  "leak_audit": {}
+}

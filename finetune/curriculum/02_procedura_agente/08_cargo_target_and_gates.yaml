@@ -1,0 +1,31 @@
+id: proc-cargo-target-and-gates
+category: 02_procedura_agente
+conventions:
+  - "§6 Dependencies, secrets and toolchain"
+  - "§10.3 Gate selection, walls and reruns"
+title: "Disciplina Cargo: target persistente, `--locked --offline`, no `--all-features`"
+
+turns:
+  - user: |
+      Elenca le regole operative obbligatorie che Agente B deve seguire ogni volta che lancia comandi
+      Cargo durante sviluppo e gate finali su un workspace Rust.
+    thinking: |
+      Richiamiamo con precisione le regole di §6 e `AGENT-B.md`:
+      1. `CARGO_TARGET_DIR`: sempre una directory persistente dedicata su disco sotto la cache target
+         approvata (mai `/tmp` per evitare di saturare tmpfs o perdere la cache incrementale).
+      2. Flag e policy: sempre `--locked --offline` (nessuna attività di rete o aggiornamento di
+         `Cargo.lock` senza autorizzazione); MAI aggiungere `--all-features`, policy pedantic, nuove
+         configurazioni lint o dipendenze non autorizzate dall'ordine.
+      3. Budget e wall: prove mirate durante l'iterazione (inclusi eventuali gruppi live una sola volta
+         sulle risorse isolate della lane), poi tutti i gate finali ordinati (compilazione, strict Clippy
+         `-D clippy::all`, test) rispettando il wall ordinario di 500s per comando/gruppo.
+      4. Fallimenti: trattare errori di compilatore/Clippy/test come evidenza diagnostica; mai
+         rilanciare ripetutamente un fallimento invariato né indebolire assert.
+    assistant: |
+      Regole operative Cargo per Agente B:
+
+      1. **Target persistente su disco:** impostare prima di ogni comando `CARGO_TARGET_DIR` su una directory nominata per scopo sotto la cache target persistente (mai in `/tmp`).
+      2. **Offline e lockato:** usare `--locked --offline`; nessuna acquisizione di crate, nessun download a runtime, nessuna modifica a `Cargo.toml`/`Cargo.lock` senza autorizzazione esplicita.
+      3. **Nessuna espansione non autorizzata:** non aggiungere `--all-features`, `clippy::pedantic`, configurazioni lint alternative o characterization test non concessi dall'ordine.
+      4. **Sequenza e wall:** iterare con prove mirate (eseguendo i gruppi live su risorse isolate della lane una volta nel budget di sviluppo), poi eseguire tutti i gate finali ordinati (`cargo build`, `cargo clippy -- -D clippy::all`, `cargo test`) rispettando il wall di **500 s** per comando/gruppo.
+      5. **Gestione errori:** non rilanciare in loop un fallimento invariato, non indebolire assert e non eliminare evidenze; se la causa è fuori scope di prodotto, fermarsi con `blocked`.
